@@ -36,7 +36,8 @@ bool setSteeringDebugPulse(int value) {
 std::string steeringCommands;
 int autoStarts = 0, yawStarts = 0;
 std::string autoConfig;
-void stopAutomaticSteering(bool) {}
+void stopAutomaticSteering(bool, const char*) {}
+bool prepareManualReverse() { return true; }
 bool startLineFollowing() { ++autoStarts; return true; }
 bool startExternalYawControl() { ++yawStarts; return false; }
 bool handleAutomaticSteeringConfig(const char* value) { autoConfig = value; return true; }

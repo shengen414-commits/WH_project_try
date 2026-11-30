@@ -31,6 +31,7 @@ uint8_t lastMask = 0;
 const char* reason = "disabled";
 bool statusPending = false;
 bool waitingForLine = false;
+uint32_t linePowerCuts = 0;
 
 void prepare() {
     if (prepared) return;
@@ -50,9 +51,9 @@ void message(const char* text) {
     statusPending = true;
     char line[128];
     const char* name = mode == AutomaticSteeringMode::Line ? "LINE" : mode == AutomaticSteeringMode::ExternalYaw ? "YAW" : mode == AutomaticSteeringMode::Fault ? "FAULT" : "OFF";
-    int n = snprintf(line, sizeof(line), "[FOLLOW] mode=%s e=%.3f pwm=%d mask=%u gyro=%d algo=%s dir=%d reason=%s\n",
+    int n = snprintf(line, sizeof(line), "[FOLLOW] mode=%s e=%.3f pwm=%d mask=%u gyro=%d algo=%s dir=%d reason=%s cuts=%lu\n",
                      name, lineError, (int)std::lround(outputUs), (unsigned int)lastMask, gyroEnabled,
-                     algorithmName(), direction, text);
+                     algorithmName(), direction, text, (unsigned long)linePowerCuts);
     if (n > 0 && n < (int)sizeof(line) && Serial.availableForWrite() >= n) {
         Serial.write((const uint8_t*)line, n);
         statusPending = false;
@@ -101,6 +102,7 @@ void armed(AutomaticSteeringMode next) {
 }
 void waitForLine(const LineSensorFrame& frame) {
     const bool first = !waitingForLine;
+    if (first && escSteeringState().pwm > 1550) ++linePowerCuts;
     waitingForLine = true;
     resetControllers();
     outputUs = lastRequestedUs = steeringCenterUs(); centerSteeringOutput();
@@ -141,6 +143,7 @@ bool startLineFollowing() {
     }
     if (gyroEnabled && !yawFresh(millis())) { reason = "no_valid_gyro"; message(reason); return false; }
     if (!canArm()) return false;
+    linePowerCuts = 0;
     lastMask = frame.lineMask; armed(AutomaticSteeringMode::Line);
     lastControlAt = frame.timeMs - 10; // First cached frame may precede the arm command.
     if (frame.lineMask == 0) waitForLine(frame);
@@ -153,15 +156,27 @@ bool startExternalYawControl() {
     if (!canArm()) return false;
     gyroEnabled = true; armed(AutomaticSteeringMode::ExternalYaw); message(reason); return true;
 }
-void stopAutomaticSteering(bool resetDrive) {
+void stopAutomaticSteering(bool resetDrive, const char* why) {
     stopIndependentSteering();
     waitingForLine = false;
-    if (mode == AutomaticSteeringMode::Off) { reason = "disabled"; message(reason); return; }
-    mode = AutomaticSteeringMode::Off; reason = "disabled";
+    if (mode == AutomaticSteeringMode::Off) { reason = why; message(reason); return; }
+    mode = AutomaticSteeringMode::Off; reason = why;
     resetControllers(); outputUs = steeringCenterUs(); centerSteeringOutput();
     lastRequestedUs = outputUs;
     if (resetDrive) setESCSteeringInhibit(false);
     message(reason);
+}
+
+bool prepareManualReverse() {
+    const auto drive = escSteeringState();
+    if (drive.rcMode || drive.emergency || drive.debugNeutral || steeringDebugActive() ||
+        independentSteeringBlocking()) return false;
+    if (mode == AutomaticSteeringMode::Off) return true;
+    if (mode != AutomaticSteeringMode::Line) return false;
+    // A valid line leaves the current ESC direction intact for its neutral dwell.
+    // Waiting for a line already holds neutral, so release that specific inhibit.
+    stopAutomaticSteering(waitingForLine, "manual_reverse");
+    return true;
 }
 
 void updateAutomaticSteering() {
@@ -170,7 +185,7 @@ void updateAutomaticSteering() {
     const auto drive = escSteeringState();
     if (drive.emergency || drive.debugNeutral || steeringDebugActive()) { stopAutomaticSteering(); return; }
     if (drive.rcMode) { stopAutomaticSteering(false); reason = "rc_takeover"; message(reason); return; }
-    if (drive.pwm < 1450) { fault("reverse_not_supported"); return; }
+    if (drive.pwm < ESC_REVERSE_THRESHOLD_US) { fault("reverse_not_supported"); return; }
     if (gyroEnabled && !yawFresh(now)) { fault("gyro_stale"); return; }
     if (mode == AutomaticSteeringMode::ExternalYaw && !targetFresh(now)) { fault("target_stale"); return; }
     LineSensorFrame frame;
@@ -225,14 +240,7 @@ void updateAutomaticSteering() {
 
 void publishAutomaticSteering() {
     if (!statusPending && uint32_t(millis() - lastPublishAt) < 200) return;
-    const char* name = mode == AutomaticSteeringMode::Line ? "LINE" : mode == AutomaticSteeringMode::ExternalYaw ? "YAW" : mode == AutomaticSteeringMode::Fault ? "FAULT" : "OFF";
-    char line[128];
-    int n = snprintf(line, sizeof(line), "[FOLLOW] mode=%s e=%.3f pwm=%d mask=%u gyro=%d algo=%s dir=%d reason=%s\n",
-                     name, lineError, (int)std::lround(outputUs), (unsigned int)lastMask, gyroEnabled,
-                     algorithmName(), direction, reason);
-    if (n > 0 && n < (int)sizeof(line) && Serial.availableForWrite() >= n) {
-        Serial.write((const uint8_t*)line, n); lastPublishAt = millis(); statusPending = false;
-    }
+    message(reason);
 }
 
 bool handleAutomaticSteeringConfig(const char* packet) {

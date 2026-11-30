@@ -4,6 +4,8 @@
 
 #include <Arduino.h>
 
+constexpr int ESC_REVERSE_THRESHOLD_US = 1450;
+
 // 初始化电调
 void initESC();
 

@@ -57,7 +57,7 @@ int getEscDirection(int pwmValue)
     {
         return 1;
     }
-    if (pwmValue < ESC_NEUTRAL_PWM - ESC_DIRECTION_DEADBAND_US)
+    if (pwmValue < ESC_REVERSE_THRESHOLD_US)
     {
         return -1;
     }

@@ -229,8 +229,12 @@ void pollSerialCommands() {
             } else if (command != 'N' && digitCount == 4) {
                 digits[4] = '\0';
                 int pwm = atoi(digits);
-                if (pwm >= 1000 && pwm <= 2000 && debugMode != DebugMode::Steering && debugMode != DebugMode::MPU && debugMode != DebugMode::Observe)
-                    handleESCCommand(command, pwm);
+                if (pwm >= 1000 && pwm <= 2000 && debugMode != DebugMode::Steering &&
+                    debugMode != DebugMode::MPU && debugMode != DebugMode::Observe) {
+                    const bool reverse = pwm < ESC_REVERSE_THRESHOLD_US;
+                    if (!reverse || debugMode != DebugMode::Normal || prepareManualReverse())
+                        handleESCCommand(reverse ? 'T' : command, pwm);
+                }
             }
             resetCommand();
         } else if (value != '\r') {

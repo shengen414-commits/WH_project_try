@@ -40,7 +40,7 @@ class DashboardTests(unittest.TestCase):
         self.app.encoder_stream = EncoderStream()
         self.app.imu_visualization.reset()
         self.app.sensor_state.update({'last_encoder_rx_mono': time.monotonic(), 'throttle': 1500, 'mode': 'WEB'})
-        self.app.sensor_state.update({'last_serial_line': '', 'last_serial_rx_mono': 0, 'serial_error': None})
+        self.app.sensor_state.update({'last_serial_line': '', 'last_serial_rx_mono': 0, 'serial_error': None, 'esc_feedback': None})
         self.app.sensor_state.update(steering={}, last_steering_rx_mono=0)
         self.app.steering_requests = SteeringRequests()
         self.app.manual_steering = ManualSteering()
@@ -387,6 +387,20 @@ class DashboardTests(unittest.TestCase):
             response = self.client.post('/e_stop?val=1600')
         self.assertEqual(response.status_code, 200)
         self.app.esp32_serial.reset_input_buffer.assert_not_called()
+
+    def test_manual_reverse_uses_plain_pwm_and_estop_sends_neutral(self):
+        response = self.client.post('/set_throttle?val=1420&boost=1')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()['boost'])
+        self.app.esp32_serial.write.assert_called_once_with(b'T1420\n')
+        self.receive([b'[FOLLOW] mode=OFF e=0.2 pwm=1500 reason=manual_reverse cuts=2\n[DRIVE] WEB pwm=1420\n'])
+        state = self.client.get('/dashboard/status').get_json()['sensor']
+        self.assertEqual(state['esc_pwm_us'], 1420)
+        self.assertEqual(state['steering']['cuts'], '2')
+        self.app.esp32_serial.write.reset_mock()
+        stop = self.client.post('/e_stop?val=1420').get_json()
+        self.assertEqual(stop['brake_pwm'], 1500)
+        self.app.esp32_serial.write.assert_called_once_with(b'E\n')
 
     def test_empty_multi_source_reports_error_and_keeps_raw_csv(self):
         path = Path(self.directory.name) / 'empty_session' / 'sensor_data.csv'

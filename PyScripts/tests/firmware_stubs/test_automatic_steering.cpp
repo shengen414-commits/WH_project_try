@@ -74,6 +74,7 @@ int main() {
     feed("T1600\n");
     const int before = pwmOutputs[12]; cycle(0x80);
     assert(pwmOutputs[12] < before && before - pwmOutputs[12] <= 2); // Opposite response, slew limit.
+    assert(pwmOutputs[14] == 1600); // Valid lateral error only changes steering.
     const int stable = pwmOutputs[12]; updateAutomaticSteering();
     assert(pwmOutputs[12] == stable); // Do not recompute cached samples.
     for (int i = 0; i < 40; ++i) cycle(0x80);
@@ -90,6 +91,7 @@ int main() {
     cycle(0);
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Line);
     assert(std::string(automaticSteeringState().reason)=="line_waiting");
+    assert(Serial.output.find("reason=line_waiting cuts=1\n") != std::string::npos);
     feed("T2000\n");
     for(int i=0;i<200;++i) cycle(0);
     assert(pwmOutputs[14]==1500 && pwmOutputs[12]==1500);
@@ -118,11 +120,26 @@ int main() {
     feed("R\n"); cycle(0xff); assert(!startLineFollowing());
     cycle(0x81); assert(!startLineFollowing()); // Two separate lines are ambiguous.
     cycle(0x18); assert(startLineFollowing());
+    feed("T1590\n"); cycle(0x80);
+    assert(pwmOutputs[14] == 1590 && pwmOutputs[12] != 1500);
     feed("T1400\n"); updateAutomaticSteering();
-    assert(std::string(automaticSteeringState().reason) == "reverse_not_supported" && pwmOutputs[14] == 1500);
+    assert(automaticSteeringState().mode == AutomaticSteeringMode::Off);
+    assert(std::string(automaticSteeringState().reason) == "manual_reverse");
+    assert(pwmOutputs[12] == 1500 && pwmOutputs[14] == 1500);
+    cycle(0x18, 199); assert(pwmOutputs[14] == 1500);
+    cycle(0x18, 1); assert(pwmOutputs[14] == 1400);
+    feed("B1400\n"); cycle(0x18, 600);
+    assert(pwmOutputs[14] == 1400); // Reverse never uses start boost.
+    cycle(0x18, 2501);
+    assert(pwmOutputs[14] == 1500 && automaticSteeringState().mode == AutomaticSteeringMode::Off);
+    assert(startLineFollowing()); cycle(0);
+    feed("T1400\n");
+    assert(pwmOutputs[14] == 1400 && automaticSteeringState().mode == AutomaticSteeringMode::Off);
+    feed("T1500\n");
     feed("N0\n"); cycle(0x18); assert(startLineFollowing());
     for (int i = 0; i < 4; ++i) rcFrame(1800);
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Off && pwmOutputs[14] == 1800);
+    feed("T1400\n"); assert(escSteeringState().rcMode && pwmOutputs[14] == 1800);
     feed("T1500\n"); cycle(0x18); assert(startLineFollowing());
     feed("@P35,E\nT1900\n");
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Off && pwmOutputs[14] == 1500);

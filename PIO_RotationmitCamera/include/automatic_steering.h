@@ -17,7 +17,8 @@ struct AutomaticSteeringState {
 
 bool startLineFollowing();
 bool startExternalYawControl();
-void stopAutomaticSteering(bool resetDrive = true);
+void stopAutomaticSteering(bool resetDrive = true, const char* why = "disabled");
+bool prepareManualReverse();
 void updateAutomaticSteering();
 void publishAutomaticSteering();
 bool handleAutomaticSteeringConfig(const char* packet);  // contents after @

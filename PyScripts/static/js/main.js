@@ -197,7 +197,9 @@ function renderSensorStats(data) {
     const serverMode = data.mode;
     const serverThrottle = parseInt(data.throttle);
     const rcWarning = document.getElementById('rc-warning');
+    const wasRcMode = isRcMode;
     isRcMode = (serverMode === 'RC');
+    document.getElementById('esc-pwm-actual').textContent = data.esc_pwm_us ?? '—';
     renderLineSteering(data.steering || {});
 
     if (isRcMode) {
@@ -211,6 +213,10 @@ function renderSensorStats(data) {
     } else {
         // 网页控制中，隐藏红条
         rcWarning.style.display = 'none';
+        if (wasRcMode) {
+            numericOutputToggle.checked = false;
+            updateDriveState(THROTTLE_NEUTRAL, 'system', false);
+        }
     }
 }
 
@@ -245,7 +251,8 @@ function renderLineSteering(state) {
         no_valid_line:'没有有效巡线数据，未开启', gyro_stale:'陀螺仪反馈超时',
         no_valid_gyro:'没有有效陀螺仪数据', no_valid_yaw_source:'外部目标或陀螺仪尚未接入',
         target_stale:'外部目标超时', rc_takeover:'遥控油门已接管，自动转向关闭',
-        reverse_not_supported:'巡线仅支持前进，倒车指令已停止', control_gap:'控制采样间隔过长',
+        manual_reverse:'巡线因手动倒车请求关闭，舵机已归中',
+        reverse_not_supported:'当前自动模式已停止倒车请求', control_gap:'控制采样间隔过长',
         arm_requires_neutral_normal_mode:'需归中油门并退出遥控或制动状态',
         pwm_attach_failed:'舵机 PWM 初始化失败', steering_output_failed:'舵机输出失败',
         waiting_forward_motion:'等待前进油门，陀螺仪控制暂未运行'};
@@ -253,8 +260,9 @@ function renderLineSteering(state) {
     const algorithms = {BASIC:'基础反向响应', PROP:'可调比例反向响应', PID:'PID', GYRO:'角速度闭环'};
     const algorithmLabel = state.algo ? ` | 算法 ${algorithms[state.algo] || state.algo}` : '';
     const directionLabel = state.dir ? ` | 方向 ${state.dir}` : '';
+    const cuts = state.cuts == null ? '' : ` | 丢线断动力 ${state.cuts} 次`;
     target.innerText = state.mode && state.fresh ?
-        `巡线转向：${labels[state.mode] || state.mode}${algorithmLabel}${directionLabel} | 偏差 ${state.reason==='line_waiting'?'—':state.e ?? '—'} | 舵机 ${state.pwm || '—'} us | ${reasons[state.reason] || state.reason || ''}` :
+        `巡线转向：${labels[state.mode] || state.mode}${algorithmLabel}${directionLabel} | 偏差 ${state.reason==='line_waiting'?'—':state.e ?? '—'} | 舵机 ${state.pwm || '—'} us${cuts} | ${reasons[state.reason] || state.reason || ''}` :
         '巡线转向：暂无新鲜状态，请确认已烧录新版正常固件。';
     document.getElementById('line-steering-on').disabled = lineSteeringPending || lineSteeringAwaitingConfirmation || isRcMode || (state.fresh && ['LINE', 'YAW'].includes(state.mode));
     document.getElementById('line-steering-off').disabled = lineSteeringPending && !linePreparing;
@@ -551,13 +559,13 @@ function isBrakeSequenceActive() {
 function calculateReverseBrakePwm(currentPwm) {
     const pwm = clampThrottleValue(currentPwm, THROTTLE_NEUTRAL);
     const delta = pwm - THROTTLE_NEUTRAL;
-    if (Math.abs(delta) <= BRAKE_REVERSE_DEADBAND_DELTA) {
+    if (delta <= BRAKE_REVERSE_DEADBAND_DELTA) {
         return THROTTLE_NEUTRAL;
     }
 
-    let reverseDelta = Math.round(Math.abs(delta) * BRAKE_REVERSE_MAX_DELTA / (THROTTLE_MAX - THROTTLE_NEUTRAL));
+    let reverseDelta = Math.round(delta * BRAKE_REVERSE_MAX_DELTA / (THROTTLE_MAX - THROTTLE_NEUTRAL));
     reverseDelta = Math.max(BRAKE_REVERSE_MIN_DELTA, Math.min(BRAKE_REVERSE_MAX_DELTA, reverseDelta));
-    return delta > 0 ? THROTTLE_NEUTRAL - reverseDelta : THROTTLE_NEUTRAL + reverseDelta;
+    return THROTTLE_NEUTRAL - reverseDelta;
 }
 
 function sendThrottleCommand(val, useBoost = false) {
@@ -721,7 +729,7 @@ function updateDriveState(pwm, source, shouldSend = true) {
 
     // 4. 下发底层指令
     if (shouldSend) {
-        const useBoost = source === 'numeric' && numericOutputToggle.checked && numericBoostToggle.checked;
+        const useBoost = pwm > THROTTLE_NEUTRAL && source === 'numeric' && numericOutputToggle.checked && numericBoostToggle.checked;
         sendThrottleCommand(pwm, useBoost);
     }
 }
@@ -796,6 +804,7 @@ document.addEventListener('mouseup', stopDrag);
 knob.addEventListener('touchstart', (e) => startDrag(e.touches[0].clientY), {passive: false});
 document.addEventListener('touchmove', (e) => { e.preventDefault(); onDrag(e.touches[0].clientY); }, {passive: false});
 document.addEventListener('touchend', stopDrag);
+document.addEventListener('touchcancel', stopDrag);
 
 // === 监听：面板按钮 ===
 function setThrottle(val) {

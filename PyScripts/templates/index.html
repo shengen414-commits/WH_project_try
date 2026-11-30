@@ -154,13 +154,14 @@
             <span class="numeric-output-label">增速</span>
         </div>
         
-        <div>PWM 输出指令: <span id="throttle-val" class="throttle-display">1500</span> <span style="color:#888;">us</span></div>
+        <div>PWM 指令 <span id="throttle-val" class="throttle-display">1500</span> μs · 电调实际输出 <span id="esc-pwm-actual">—</span> μs</div>
 
         <div class="sync-buttons">
             <button id="line-steering-on" onclick="requestLineSteering(true)">开启巡线转向</button>
             <button id="line-steering-off" onclick="requestLineSteering(false)">关闭巡线并归中</button>
         </div>
         <div id="line-steering-status" class="sync-hint" role="status">巡线转向：等待固件状态。先归中油门再开启；丢线或反馈超时会停止动力。</div>
+        <p class="sync-hint">手动倒车使用现有油门控件，低于 1450 μs 时退出巡线并将舵机归中。回到 1500 μs 停车，重新开启巡线后再跑。</p>
         <div id="line-steering-message" class="sync-hint" role="status"></div>
         <section class="independent-steering-panel">
             <h3>传感器转向</h3>
@@ -310,7 +311,7 @@
     </div>
 
     <script src="{{ url_for('static', filename='js/camera_preview.js') }}?v=3-grace"></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=fusion-record-1"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=manual-reverse-1"></script>
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
     <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>

@@ -78,6 +78,7 @@ BRAKE_REVERSE_DURATION_SEC = 2.00
 BRAKE_REVERSE_MIN_DELTA = 80
 BRAKE_REVERSE_MAX_DELTA = 300
 BRAKE_REVERSE_DEADBAND_DELTA = 50
+ESC_REVERSE_THRESHOLD_US = 1450
 
 # =================================================================
 # 传感器后台数据读取与速度计算线程
@@ -94,6 +95,7 @@ sensor_state = {
     "last_serial_rx_mono": 0.0,
     "serial_line_count": 0,
     "last_drive_line": "",
+    "esc_feedback": None,
     "steering": {},
     "last_steering_rx_mono": 0.0,
 }
@@ -170,12 +172,12 @@ def clamp_throttle_value(value, fallback=1500):
 def calculate_reverse_brake_pwm(current_pwm):
     current_pwm = clamp_throttle_value(current_pwm)
     delta = current_pwm - 1500
-    if abs(delta) <= BRAKE_REVERSE_DEADBAND_DELTA:
+    if delta <= BRAKE_REVERSE_DEADBAND_DELTA:
         return 1500
 
-    reverse_delta = int(round(abs(delta) * BRAKE_REVERSE_MAX_DELTA / 500.0))
+    reverse_delta = int(round(delta * BRAKE_REVERSE_MAX_DELTA / 500.0))
     reverse_delta = max(BRAKE_REVERSE_MIN_DELTA, min(BRAKE_REVERSE_MAX_DELTA, reverse_delta))
-    return 1500 - reverse_delta if delta > 0 else 1500 + reverse_delta
+    return 1500 - reverse_delta
 
 
 def write_esp32_throttle(pwm):
@@ -509,7 +511,9 @@ def read_esp32_data():
                     match = drive_pattern.search(line)
                     if match:
                         sensor_state["mode"] = match.group(1)
-                        sensor_state["throttle"] = int(match.group(2))
+                        pwm = int(match.group(2))
+                        sensor_state["throttle"] = pwm
+                        sensor_state["esc_feedback"] = (pwm, now_mono_ns / 1e9)
                         sensor_state["last_drive_line"] = line
                     elif line.startswith('[ENC]'):
                         sensor_state["invalid_encoder_lines"] = sensor_state.get("invalid_encoder_lines", 0) + 1
@@ -1034,11 +1038,13 @@ def capture_snapshot():
 
 
 def sensor_public_state():
+    esc = sensor_state['esc_feedback']
     return {
         "position": sensor_state["position"],
         "speed": f"{sensor_state['speed_pps']:.1f}",
         "mode": sensor_state["mode"],         # 🚀 新增
         "throttle": sensor_state["throttle"],
+        "esc_pwm_us": esc[0] if esc and time.monotonic()-esc[1] < .6 else None,
         "encoder_fresh": encoder_ready(),
         "sequence_gaps": sensor_state.get("sequence_gaps", 0),
         "device_epoch": sensor_state.get("device_epoch", 0),
@@ -1505,6 +1511,7 @@ def set_throttle():
                 return jsonify({"status": "ignored", "reason": "estop_active", "throttle": 1500})
             if esp32_serial and esp32_serial.is_open:
                 # 按照 ESP32 设定的协议，发送 "T1600\n"
+                boost_enabled = boost_enabled and val > 1500
                 if boost_enabled:
                     write_esp32_boost(val)
                     print(f"🚀 下发填数增速指令: {val} us")
@@ -1525,17 +1532,19 @@ def set_throttle():
 
 def reverse_brake_sequence(token, source_pwm, brake_pwm):
     try:
-        write_esp32_throttle(brake_pwm)
-        sensor_state["throttle"] = brake_pwm
+        with brake_sequence_lock:
+            if token != brake_sequence_token:
+                return
+            write_esp32_throttle(brake_pwm)
+            sensor_state["throttle"] = brake_pwm
         print(f"🚨 [反向制动] 已下发 {brake_pwm} us，来源油门 {source_pwm} us")
         time.sleep(BRAKE_REVERSE_DURATION_SEC)
 
         with brake_sequence_lock:
             if token != brake_sequence_token:
                 return
-
-        write_esp32_throttle(1500)
-        sensor_state["throttle"] = 1500
+            write_esp32_throttle(1500)
+            sensor_state["throttle"] = 1500
         print("✅ [反向制动] 2秒结束，已归中 1500 us")
     except Exception as e:
         print(f"⚠️ reverse_brake_sequence failed: {e}")
@@ -1547,7 +1556,7 @@ def reverse_brake_sequence(token, source_pwm, brake_pwm):
 
 @app.route('/e_stop', methods=['GET', 'POST'])
 def e_stop():
-    """最高优先级：按当前方向反向小PWM制动2秒后归中。"""
+    """前进使用既有制动流程，倒车和联合控制直接归中。"""
     global estop_ignore_until, brake_sequence_token
     assist=independent_steering.snapshot()
     if assist['blocking'] and assist['source']=='fusion':
@@ -1568,6 +1577,18 @@ def e_stop():
         )
         sensed_pwm = clamp_throttle_value(sensor_state.get("throttle", 1500))
         source_pwm = requested_pwm if abs(requested_pwm - 1500) >= abs(sensed_pwm - 1500) else sensed_pwm
+        if min(requested_pwm, sensed_pwm) < ESC_REVERSE_THRESHOLD_US:
+            estop_ignore_until = time.monotonic() + 1.
+            try:
+                with brake_sequence_lock:
+                    brake_sequence_token += 1
+                    brake_sequence_active.clear()
+                    with serial_write_lock:
+                        esp32_serial.reset_output_buffer()
+                        esp32_serial.write(b'E\n')
+            except OSError as error:
+                return jsonify(status='error', message=str(error)), 503
+            return jsonify(status='success', source_pwm=source_pwm, brake_pwm=1500, duration_sec=0, throttle=1500)
         brake_pwm = calculate_reverse_brake_pwm(source_pwm)
         estop_ignore_until = time.monotonic() + BRAKE_REVERSE_DURATION_SEC + 0.3
 
