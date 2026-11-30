@@ -24,6 +24,7 @@ class VehicleLab:
         self.raw, self.vision = {}, {'valid': False, 'reason': '未启动'}
         self.invalid_frames = 0
         self.last_received = None
+        self.encoder_sample = None
         self.stop_event = threading.Event()
         self.trace = None
         self.worker = None
@@ -88,6 +89,7 @@ class VehicleLab:
                     raise ValueError('上一轮记录仍在收尾，请稍后重试')
                 self.timer, self.estimator = DeviceClock(), StateEstimator()
                 self.raw, self.vision, self.counts = {}, {'valid': False, 'reason': '等待相机'}, deque()
+                self.encoder_sample = None
                 self.previous_seq = None
                 self.sequence_gaps = 0
                 self.session += 1
@@ -357,6 +359,7 @@ class VehicleLab:
                     while len(self.counts) > 2 and stamp-self.counts[1][0] >= .08:
                         self.counts.popleft()
                     self.raw['encoder_count'] = count
+                    self.encoder_sample = (self.session, self.timer.epoch, count, now)
                     if len(self.counts) >= 2 and g['meters_per_count'] is not None and g['encoder_sign'] is not None:
                         start, old = self.counts[0]
                         dt = stamp-start
@@ -382,7 +385,8 @@ class VehicleLab:
             finally:
                 self.lock.release()
         result = copy.deepcopy(self._status_cache)
-        result.update(active=self.active, blocking=self.owned, busy=True, request=dict(self.request))
+        result.update(active=self.active, blocking=self.owned, busy=True, request=dict(self.request),
+                      encoder_sample=None)
         now = self.clock()
         result['fresh'] = self.active and self.last_received is not None and now-self.last_received <= .7
         result['clock'] = self.timer.status(now)
@@ -412,10 +416,16 @@ class VehicleLab:
             missing = [key for key in ('line_pitch_m', 'line_x_m', 'line_y_m', 'meters_per_count', 'encoder_sign', 'wheelbase_m') if profile['geometry'][key] is None]
             state = self.estimator.snapshot(now)
             state['profile_revision'] = profile['revision']
-            state['clock_uncertainty_ms'] = self.timer.status(now)['uncertainty_ms']
+            clock = self.timer.status(now)
+            state['clock_uncertainty_ms'] = clock['uncertainty_ms']
             fresh = self.active and self.last_received is not None and now-self.last_received <= .7
-            if self.input_gap or not fresh or not self.raw.get('imu_ready', False) or not self.timer.status(now)['valid'] or self.store.error:
+            if self.input_gap or not fresh or not self.raw.get('imu_ready', False) or not clock['valid'] or self.store.error:
                 state['valid'] = False
+            encoder = None
+            if fresh and self.owned and not self.stop_event.is_set() and clock['valid'] and self.encoder_sample:
+                generation, epoch, count, received = self.encoder_sample
+                if generation == self.session and epoch == clock['epoch'] and 0 <= now-received <= .25:
+                    encoder = {'session': generation, 'epoch': epoch, 'count': count}
             try:
                 actuator_table(profile, actual_center if actual_center is not None else self.raw.get('servo', {}).get('center_us') if fresh else None)
                 actuator_ready, actuator_reason = True, '标定表可供后续插值；无实测角度反馈'
@@ -427,7 +437,7 @@ class VehicleLab:
                 if vision_state['frame_age_ms'] > 250:
                     vision_state.update(valid=False, reason='相机帧已过期')
             return {'active': self.active, 'blocking': self.owned, 'fresh': fresh, 'channels':dict(self.channels),
-                    'request': dict(self.request), 'clock': self.timer.status(now), 'state': state,
+                    'request': dict(self.request), 'clock': clock, 'state': state, 'encoder_sample': encoder,
                     'raw': dict(self.raw), 'vision': vision_state, 'profile': profile,
                     'preview_available': self.jpeg is not None,
                     'profile_error': self.store.error, 'missing_geometry': missing,

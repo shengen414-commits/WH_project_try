@@ -8,7 +8,14 @@ from .profile import finite, angle_to_pulse, calibration_status
 def register_vehicle_lab(app, lab, operation, manual_status):
     def public_status():
         manual = manual_status()
-        return lab.status(manual.get('center_us') if manual.get('fresh') and manual.get('ready') else None)
+        state = lab.status(manual.get('center_us') if manual.get('fresh') and manual.get('ready') else None)
+        request_state = manual.get('request', {})
+        state['manual_point'] = None
+        if (not state['blocking'] and all(manual.get(key) for key in ('active', 'fresh', 'ready', 'precise'))
+                and request_state.get('status') == 'confirmed' and request_state.get('id') is not None
+                and lab.clock()-request_state.get('confirmed_at', request_state.get('sent_at', lab.clock())) >= .4):
+            state['manual_point'] = {'pulse_us': manual['target_us'], 'request_id': request_state['id']}
+        return state
 
     def body():
         data = request.get_json(silent=True)

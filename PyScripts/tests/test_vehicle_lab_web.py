@@ -65,6 +65,36 @@ class VehicleLabWebTests(unittest.TestCase):
         self.assertNotIn('imu',self.lab.raw)
         self.assertEqual(self.client.post('/vehicle-lab/channels',json={'line':1,'imu':True,'camera':True}).status_code,409)
 
+    def test_encoder_capture_requires_current_observation_epoch_and_fresh_count(self):
+        self.lab.owned = True
+        self.lab.feed('[LAB],1000,1,0',10.)
+        probe = self.lab.timer.probe(10.)
+        self.lab.feed(f'[SYNC],{int(probe[1:])},1000',10.004)
+        self.now[0] = 10.014
+        self.lab.feed('[OBS],7,1010,-812,24,24,1010,1500,1500,1200,1800')
+        response = self.client.get('/vehicle-lab/status').json
+        self.assertEqual(response['encoder_sample'], {'session': self.lab.session, 'epoch': 0, 'count': -812})
+        self.now[0] += .3
+        response = self.client.get('/vehicle-lab/status').json
+        self.assertTrue(response['fresh'])
+        self.assertIsNone(response['encoder_sample'])
+        self.now[0] = 10.324
+        self.lab.feed('[OBS],8,1320,-900,24,24,1320,1500,1500,1200,1800')
+        self.assertEqual(self.client.get('/vehicle-lab/status').json['encoder_sample']['count'], -900)
+        self.lab.feed('[OBS],1,10,3,24,24,10,1500,1500,1200,1800')
+        self.assertIsNone(self.client.get('/vehicle-lab/status').json['encoder_sample'])
+
+    def test_actuator_status_reports_only_confirmed_settled_measurement_reference(self):
+        self.manual.update(active=True,fresh=True,ready=True,precise=True,center_us=1500,target_us=1520,
+                           request={'id':71,'status':'confirmed','confirmed_at':9.9})
+        self.assertIsNone(self.client.get('/vehicle-lab/status').json['manual_point'])
+        self.now[0] += .5
+        result = self.client.get('/vehicle-lab/status').json
+        self.assertEqual(result['manual_point'], {'request_id':71,'pulse_us':1520})
+        self.manual['request']['id'] = 72
+        self.assertEqual(self.client.post('/vehicle-lab/actuator/point',
+                                         json={**result['manual_point'],'angle_deg':2}).status_code,409)
+
     def test_profile_rejects_unconfirmed_actuator_points_and_changes_during_observation(self):
         self.assertEqual(self.client.post('/vehicle-lab/profile',json={'actuator':{}}).status_code,409)
         self.assertEqual(self.client.post('/vehicle-lab/actuator/point',json={'angle_deg':5}).status_code,409)
