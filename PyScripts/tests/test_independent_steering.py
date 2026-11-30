@@ -343,6 +343,21 @@ class IndependentSteeringTests(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):arbitrate(source,p,10.+age)
 
+    def test_fusion_trace_projects_wrap_without_affecting_control_clock(self):
+        service = self.service
+        service.source, service.identifier, service.speed_request = 'fusion', 7, .5
+        send_ns = 4_294_967_300_000_000
+        probe_id = int(service.timer.probe(send_ns/1e9)[1:])
+        received_ns = send_ns + 4_000_000
+        self.assertTrue(service.timer.reply(probe_id, 4, received_ns/1e9))
+        status = service.timer.status(received_ns/1e9)
+        target, stamp, uncertainty = service.fusion_trace_timing(7, 0xffffffff, received_ns)
+        self.assertEqual(target, .5)
+        self.assertAlmostEqual(stamp, send_ns-3_000_000, delta=2)
+        self.assertEqual(uncertainty, status['uncertainty_ms'])
+        self.assertEqual(service.fusion_trace_timing(7, 0xffffff00-2_000, received_ns), (.5, None, None))
+        self.assertEqual(service.timer.status(received_ns/1e9), status)
+
     def test_fusion_sends_clocked_observations_without_host_pwm_targets(self):
         self.service.fusion_profile=lambda:{
             'geometry':dict(line_pitch_m=.012,line_x_m=.25,line_y_m=0,

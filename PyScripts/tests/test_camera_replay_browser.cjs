@@ -13,7 +13,7 @@ const root = path.resolve(__dirname, '..');
         const errors = [], commands = [];
         page.on('pageerror', error => errors.push(error.message));
         const panel = fs.readFileSync(path.join(root, 'templates/index.html'), 'utf8')
-            .match(/<section class="replay-panel"[\s\S]*?<\/section>/)[0];
+            .match(/<section class="replay-panel" aria-labelledby="replay-title">[\s\S]*?<\/section>/)[0];
         const html = `<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
             <link rel="stylesheet" href="/static/css/style.css"></head><body>${panel}
             <script src="/static/js/camera_replay.js"></script><script src="/static/js/dashboard_polling.js"></script></body></html>`;

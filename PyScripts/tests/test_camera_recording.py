@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from PyScripts.camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegAviWriter, MjpegFrame, encode_jpeg, export_replay
+from PyScripts.fusion_recording import FusionRecording, decode_trace
 
 
 class RecordingTests(unittest.TestCase):
@@ -87,6 +88,41 @@ class RecordingTests(unittest.TestCase):
         with (recorder.directory / 'frames.index.csv').open(newline='') as file:
             self.assertEqual([row['frame_id'] for row in csv.DictReader(file)], ['1', '2'])
         self.assertTrue(json.loads((recorder.directory / 'recording.json').read_text())['finalized'])
+
+    def test_fusion_avi_and_log_share_recording_window(self):
+        run = FusionRecording(self.root / 'fusion', True)
+        recorder = AsyncImageRecorder(run.directory / 'Right', window=run.window)
+        start = 1_000_000_000
+        self.assertFalse(recorder.submit(self.frame, 0, start, 0))
+        run.window.start(start)
+        self.assertFalse(recorder.submit(self.frame, 1, start-1, 1))
+        for seq, elapsed in ((2, 20), (4, 70)):
+            mono = start + elapsed * 1_000_000
+            self.assertTrue(recorder.submit(self.frame, seq, mono, seq))
+            trace = decode_trace(f'[FLOG],7,{seq},432,500,250,140,125,1504,1543,-15,30,40,343,fusion_limited')
+            run.submit(trace, mono, seq, .5, mono-3_000_000, 1.5)
+        run.window.stop(start + 100_000_000, 'manual')
+        self.assertFalse(recorder.submit(self.frame, 4, start+100_000_000, 5))
+        run.submit(trace, start+100_000_000, 4, .5, None, None)
+        run.finish()
+        recorder.finish()
+        self.assertTrue(run.writer_done.wait(3))
+        self.assertTrue(recorder.done.wait(3))
+        self.assertIsNone(recorder.error)
+        with (run.directory / 'fusion_control.csv').open(newline='') as file:
+            rows = list(csv.DictReader(file))
+        with (recorder.directory / 'frames.index.csv').open(newline='') as file:
+            frames = list(csv.DictReader(file))
+        self.assertEqual([row['elapsed_ms'] for row in rows], ['20.0', '70.0'])
+        self.assertEqual([row['elapsed_ms'] for row in frames], [row['elapsed_ms'] for row in rows])
+        self.assertEqual(rows[0]['esp32_sample_elapsed_ms'], '17.0')
+        self.assertEqual(rows[0]['servo_pwm_us'], '1504')
+        self.assertEqual(rows[0]['lateral_error_m'], '-0.015')
+        self.assertEqual((rows[0]['vision_lost'], rows[0]['degraded']), ('1', '1'))
+        self.assertEqual(run.sequence_gaps, 1)
+        fps, video_frames = self.decode(recorder.directory / 'video.avi')
+        self.assertAlmostEqual(fps, 20)
+        self.assertEqual(len(video_frames), 2)
 
     def test_camera_jpeg_is_saved_verbatim_by_both_recorders(self):
         jpeg = encode_jpeg(self.frame, 80)

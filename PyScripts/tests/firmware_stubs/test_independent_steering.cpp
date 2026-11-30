@@ -133,11 +133,15 @@ int main(){
     assert(Serial.output.find("[FUT],110,2,10,10000,10,10,0,2,6,3\n")!=std::string::npos);
     step(3);
     assert(pwmOutputs[14]>1500&&pwmOutputs[14]<=1640);
+    assert(Serial.output.find("[FLOG],110,")!=std::string::npos);
     lineAvailable=false;step(16);
     assert(pwmOutputs[12]==1500&&pwmOutputs[14]==1500);
     checkedPacket("A5,110,3,0.500");step();
     assert(pwmOutputs[14]==1500);
     packet("A0,110");
+    step();
+    assert(Serial.output.find(",449,fusion_route_lost\n")!=std::string::npos);
+    assert(Serial.output.find(",0,disabled\n")!=std::string::npos);
 }
 
 MPU6050CalibrationStatus mpu6050CalibrationStatus(){return {0,0,0,0,1,"zero_timeout"};}

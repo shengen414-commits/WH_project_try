@@ -453,6 +453,21 @@ class IndependentSteering:
                                   'ignored_vision_frames':rejected,'reported_at':now,**motion}
         return True
 
+    def fusion_trace_timing(self, identifier, device_ms, received_ns):
+        received = received_ns / 1e9
+        with self.lock:
+            if self.source != 'fusion' or identifier != self.identifier:
+                return None, None, None
+            status = self.timer.status(received)
+            if status['valid']:
+                # Project the wrapped timestamp without advancing or resetting the control clock.
+                estimated_ms = (received-status['offset_s'])*1000
+                wrap = round((estimated_ms-device_ms)/0x100000000)
+                stamp = (device_ms + wrap*0x100000000)/1000 + status['offset_s']
+                if -.02 <= received-stamp <= .5:
+                    return self.speed_request, round(stamp*1e9), status['uncertainty_ms']
+            return self.speed_request, None, None
+
     def _write_fusion(self, text):
         body=text.encode('ascii')
         self.write(b'@'+body+f',{crc_hqx(body,0xffff)}\n'.encode('ascii'))

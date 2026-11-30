@@ -36,6 +36,7 @@ class DashboardTests(unittest.TestCase):
         self.app.SAVE_DIR = self.directory.name
         self.app.SPEED_RECORD_DIR = str(Path(self.directory.name) / 'Speed_Records')
         self.app.speed_recorder = self.app.session_recorder = None
+        self.app.fusion_run = None
         self.app.encoder_stream = EncoderStream()
         self.app.imu_visualization.reset()
         self.app.sensor_state.update({'last_encoder_rx_mono': time.monotonic(), 'throttle': 1500, 'mode': 'WEB'})
@@ -54,6 +55,9 @@ class DashboardTests(unittest.TestCase):
         self.client = self.app.app.test_client()
 
     def tearDown(self):
+        if self.app.fusion_run:
+            self.client.post('/fusion-record/stop')
+            self.assertTrue(self.app.fusion_run.done.wait(3))
         for recorder in (self.app.speed_recorder, self.app.session_recorder):
             if recorder:
                 recorder.stop()
@@ -217,8 +221,44 @@ class DashboardTests(unittest.TestCase):
     def test_combined_status_contains_all_ui_data(self):
         response = self.client.get('/dashboard/status')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(set(response.get_json()), {'sensor', 'fps', 'record', 'speed_record', 'sync', 'conversion', 'replay'})
+        self.assertEqual(set(response.get_json()), {'sensor', 'fps', 'record', 'speed_record', 'sync', 'conversion', 'replay', 'fusion_record'})
         self.assertEqual(response.get_json()['sensor']['throttle'], 1500)
+
+    def test_fusion_record_logs_uart_without_right_camera(self):
+        self.app.cam_right.is_active = False
+        self.assertEqual(self.client.post('/fusion-record/start', json={'with_camera': True}).status_code, 409)
+        started = self.client.post('/fusion-record/start', json={'with_camera': False})
+        self.assertEqual(started.get_json()['status'], 'recording')
+        self.assertEqual(self.client.get('/start_record').status_code, 409)
+        self.receive([b'[FLOG],33,1,10,500,450,100,90,1502,1530,-12,', b'30,0,287,tracking\n',
+                      b'[FLOG],33,bad\n[ENC],0,20,1\n'])
+        self.client.get('/toggle_cam?camera=right&state=off')
+        state = self.client.get('/dashboard/status').get_json()['fusion_record']
+        self.assertEqual(state['status'], 'recording')
+        self.client.post('/fusion-record/stop')
+        self.assertTrue(self.app.fusion_run.done.wait(3))
+        state = self.client.get('/dashboard/status').get_json()['fusion_record']
+        self.assertEqual((state['status'], state['rows']), ('saved', 1))
+        folder = Path(state['folder'])
+        self.assertFalse((folder / 'Right').exists())
+        with (folder / 'fusion_control.csv').open(newline='') as file:
+            row, = csv.DictReader(file)
+        self.assertEqual(row['actual_speed_m_s'], '0.09')
+        self.assertEqual(row['esc_pwm_us'], '1530')
+
+    def test_disabling_right_camera_closes_shared_recording_window(self):
+        camera = self.app.cam_right
+        camera.is_active = camera.available = True
+        camera.record_done.set()
+        self.assertEqual(self.client.post('/fusion-record/start', json={'with_camera': True}).status_code, 200)
+        self.receive([b'[FLOG],33,1,10,500,450,100,90,1502,1530,-12,30,0,287,tracking\n'])
+        self.assertEqual(self.client.get('/toggle_cam?camera=right&state=off').status_code, 200)
+        run = self.app.fusion_run
+        self.assertTrue(run.done.wait(3))
+        self.assertFalse(camera.is_recording)
+        self.assertEqual(run.status()['stop_reason'], 'right_camera_disabled')
+        self.assertEqual(run.status()['rows'], 1)
+        camera.available = False
 
     def test_servo_debug_explains_stale_encoder_and_normal_command_restores_data(self):
         self.app.sensor_state.update(last_encoder_rx_mono=0, last_serial_rx_mono=time.monotonic(),

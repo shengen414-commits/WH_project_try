@@ -76,12 +76,14 @@ void acknowledge(uint32_t id,int action,bool ok,const char* rejection=nullptr) {
     if(ackLength>=(int)sizeof(pendingAck))ackLength=0;
     flushAck();
 }
+void sampleFusionTrace(uint32_t now);
 void fail(const char* why) {
     failed=true;reason=why;targetValid=false;target=0;
     speedRequest=speedSetpoint=0;
     fused.targetSpeed=0;
     speedControl.reset();
     output=steeringCenterUs();centerSteeringOutput();setESCSteeringInhibit(true);
+    if(source==3)sampleFusionTrace(millis());
 }
 
 void publishFusionTiming(uint32_t now) {
@@ -107,7 +109,7 @@ void sampleFusionTrace(uint32_t now) {
     const int flags=(owned?1:0) | (ready?2:0) | (owned && fused.routeValid?4:0) |
                     (owned && fused.cameraFresh?8:0) | (owned && fused.lineUsable?16:0) |
                     (owned && fused.cameraConfirming?32:0) | (owned && fused.degraded?64:0) |
-                    (failed?128:0) | (owned && fusionConfigured && imuReady?256:0);
+                    (failed?128:0) | (owned && fusionConfigured && fusionTiming.periodMs?256:0);
     const int n=snprintf(trace.line,sizeof(trace.line),
         "[FLOG],%lu,%lu,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s\n",
         (unsigned long)session,(unsigned long)++traceSequence,(unsigned long)now,
@@ -121,7 +123,7 @@ void sampleFusionTrace(uint32_t now) {
 }
 
 void publishFusionTrace(uint32_t now) {
-    if (owned && source==3 && now-traceAt>=FUSION_TRACE_PERIOD_MS)
+    if (owned && source==3 && !failed && now-traceAt>=FUSION_TRACE_PERIOD_MS)
         sampleFusionTrace(now);
     if (!statusPending && !ackLength && trace.length && Serial.availableForWrite()>=trace.length) {
         Serial.write((const uint8_t*)trace.line,trace.length);

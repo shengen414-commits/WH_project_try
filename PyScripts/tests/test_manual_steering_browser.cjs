@@ -29,6 +29,7 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
             imu:{kp:4,kd:.5,deadband:1,max_us:370,slew_us_s:400,direction:1,low_us:1130,high_us:1850},
             camera:{max_width:.32,kp:200,kd:.5,deadband:.03,max_us:370,low_us:1130,high_us:1850,slew_us_s:400,direction:1,confidence_min:.65,target_x:.5,roi_top:.35,lookahead:.4,threshold_mode:'otsu',threshold:80}}};
         const independentActions=[],cameraToggles=[];let detectionImages=0;
+        const fusionRecord = { status: 'idle' }, fusionCommands = [];
         independent.camera={enabled:false,observation:null,observation_age_ms:null,error:null,processing_ms:null};
         function ack(target = manual.center_us) {
             const stopping = manual.request.action === 'stop';
@@ -53,7 +54,19 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
                     steering: steeringState, manual_steering: manual, line_response:lineConfig,independent_steering:independent },
                 fps: { left: '210.0', right: '0.0' }, record: { active: false }, speed_record: { active: false },
                 sync: { phase: 'idle', active: false, pressure: {}, encoder: {}, encoder_fresh: !manual.blocking },
-                conversion: { phase: 'idle' }, replay: { enabled: false, cameras: {}, export: {} } } });
+                conversion: { phase: 'idle' }, replay: { enabled: false, cameras: {}, export: {} },
+                fusion_record: fusionRecord } });
+            if (url.pathname === '/toggle_cam') return route.fulfill({ json: { status: 'success' } });
+            if (url.pathname === '/fusion-record/start') {
+                const body = route.request().postDataJSON();
+                fusionCommands.push(body);
+                Object.assign(fusionRecord, body, { status: 'recording' });
+                return route.fulfill({ json: fusionRecord });
+            }
+            if (url.pathname === '/fusion-record/stop') {
+                Object.assign(fusionRecord, { status: 'saved', rows: 9, folder: 'Car_Records/Fusion_Records/test' });
+                return route.fulfill({ json: fusionRecord });
+            }
             if(url.pathname==='/steering/line/config'){
                 if(route.request().method()==='GET')return route.fulfill({json:lineConfig});
                 const settings=route.request().postDataJSON();configs.push(settings);
@@ -106,6 +119,17 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
             return route.fulfill({ status: 404, body: '' });
         });
         await page.goto('http://manual.test/');
+        const fusionCamera = page.locator('#fusion-record-camera');
+        assert.equal(await fusionCamera.isChecked(), false);
+        await page.locator('label:has(#cam-toggle-right)').click();
+        assert.equal(await fusionCamera.isChecked(), true);
+        await page.locator('label:has(#cam-toggle-right)').click();
+        assert.equal(await fusionCamera.isChecked(), false);
+        await page.locator('#fusion-record-start').click();
+        await page.waitForFunction(() => document.getElementById('fusion-record-status').textContent.includes('记录中'));
+        assert.deepEqual(fusionCommands, [{ with_camera: false }]);
+        await page.locator('#fusion-record-stop').click();
+        await page.waitForFunction(() => document.getElementById('fusion-record-status').textContent.includes('已保存'));
         await page.waitForFunction(() => !document.getElementById('manual-steering-start').disabled);
         const panel = page.locator('#manual-steering-panel');
         assert.equal(await panel.getAttribute('open'), null);

@@ -30,6 +30,7 @@ try:
     from .serial_worker import SerialWorker
     from .steering_requests import SteeringRequests
     from .camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegFrame
+    from .fusion_recording import FusionRecording, TRACE_PREFIX, decode_trace
     from .camera_replay import CameraReplay, register_camera_replay_routes
     from .manual_steering import ManualSteering
     from .vehicle_state.profile import ProfileStore
@@ -49,6 +50,7 @@ except ImportError:
     from serial_worker import SerialWorker
     from steering_requests import SteeringRequests
     from camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegFrame
+    from fusion_recording import FusionRecording, TRACE_PREFIX, decode_trace
     from camera_replay import CameraReplay, register_camera_replay_routes
     from manual_steering import ManualSteering
     from vehicle_state.profile import ProfileStore
@@ -118,6 +120,7 @@ brake_sequence_token = 0
 speed_record_lock = threading.Lock()
 speed_recorder = None
 session_recorder = None
+fusion_run = None
 session_status = {"active": False, "status": "idle"}
 encoder_stream = EncoderStream(PPR, KMH_PER_RPM)
 imu_visualization = ImuVisualization()
@@ -468,6 +471,15 @@ def read_esp32_data():
                 sensor_state["last_serial_rx_wall"] = now_ns / 1e9
                 sensor_state["last_serial_rx_mono"] = now_mono_ns / 1e9
                 sensor_state["serial_line_count"] += 1
+                if line.startswith(TRACE_PREFIX):
+                    run = fusion_run
+                    if run is not None and run.window.contains(now_mono_ns):
+                        trace = decode_trace(line)
+                        if trace is not None:
+                            session, _, stamp = trace[0][:3]
+                            timing = independent_steering.fusion_trace_timing(session, stamp, now_mono_ns)
+                            run.submit(trace, now_mono_ns, now_ns, *timing)
+                    continue
                 imu_visualization.feed(line, now_mono_ns / 1e9)
                 steering_requests.feed(line)
                 manual_steering.feed(line)
@@ -561,6 +573,7 @@ class HighSpeedCamera:
         self.record_done.set()
         self.record_error = None
         self.record_deadline = 0.0
+        self.record_window = None
 
         # 如果初始状态为激活，则立刻打开相机
         if self.is_active:
@@ -644,18 +657,19 @@ class HighSpeedCamera:
             self.replay.enable(False, self.replay.fps)
         # Other consumers (e.g. independent detection) retain acquisition ownership.
 
-    def start_record(self, session_id, duration_sec=3):
+    def start_record(self, session_id, duration_sec=3, *, window=None):
         with self.record_lock:
             if self.name != 'Right' or not self.is_active or not self.available or not self.record_done.is_set():
                 return False
             self.record_session_id = session_id
             self.record_deadline = time.monotonic() + duration_sec
+            self.record_window = window
             self.record_error = None
             def on_done(error):
                 self.record_error = error
             self.image_recorder = AsyncImageRecorder(
                 Path(SAVE_DIR) / session_id / self.name,
-                done=self.record_done, on_done=on_done)
+                done=self.record_done, on_done=on_done, window=window)
             self.is_recording = True
             return True
 
@@ -744,7 +758,7 @@ class HighSpeedCamera:
                 self.observation_frame = (self.frame_id, mono_ns / 1e9, frame)
                 with self.record_lock:
                     if self.is_recording:
-                        if mono_ns / 1e9 < self.record_deadline:
+                        if self.record_window is not None or mono_ns / 1e9 < self.record_deadline:
                             self.image_recorder.submit(frame, curr_ns, mono_ns, self.frame_id)
                         else:
                             self._finish_record_locked()
@@ -1094,7 +1108,10 @@ def toggle_cam():
         cam_left.set_active(is_on)
         return jsonify({"status": "success", "camera": "left", "left_active": is_on})
     if camera_name == 'right':
-        cam_right.set_active(is_on)
+        with record_command_lock:
+            if not is_on and fusion_run and fusion_run.with_camera:
+                stop_fusion_record_locked(fusion_run, 'right_camera_disabled')
+            cam_right.set_active(is_on)
         return jsonify({"status": "success", "camera": "right", "right_active": is_on})
     return jsonify({"status": "error", "message": "unknown camera"}), 400
 
@@ -1143,6 +1160,78 @@ def record_public_state():
     return state
 
 
+def stop_fusion_record_locked(run, reason):
+    if run.lifecycle == 'recording':
+        run.window.stop(time.monotonic_ns(), reason)
+        run.lifecycle = 'saving'
+        run.finish()
+        if run.with_camera:
+            cam_right.finish_record()
+
+
+def finalize_fusion_record(run, images):
+    while not run.window.closed.wait(.05):
+        if run.writer_done.is_set() or (images is not None and images.done.is_set()):
+            with record_command_lock:
+                stop_fusion_record_locked(run, 'writer_error')
+    run.writer_done.wait()
+    if images is not None:
+        images.done.wait()
+        run.camera_status = images.status()
+        run.error = run.error or run.camera_status['error']
+    if not run.rows:
+        run.error = run.error or '未收到联合控制日志。请确认 ESP32 已烧录新版固件，并在录制期间开启联合控制。'
+    with record_command_lock:
+        run.lifecycle = 'error' if run.error else 'saved'
+        run.save_status()
+        record_workflow_active.clear()
+
+
+def fusion_record_state():
+    run = fusion_run
+    return run.status() if run is not None else {'status': 'idle'}
+
+
+@app.post('/fusion-record/start')
+def start_fusion_record():
+    global fusion_run
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or type(payload.get('with_camera')) is not bool:
+        return jsonify(status='error', message='请选择是否同时录制右相机'), 400
+    with_camera = payload['with_camera']
+    with record_command_lock:
+        if record_workflow_active.is_set():
+            return jsonify(status='busy', message='已有记录正在进行或保存'), 409
+        if with_camera and (not cam_right.is_active or not cam_right.available or not cam_right.record_done.is_set()):
+            return jsonify(status='unavailable', message='请开启右相机并等待就绪，或取消勾选同时录像'), 409
+        session_id = Path('Fusion_Records') / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        run = None
+        try:
+            run = FusionRecording(Path(SAVE_DIR) / session_id, with_camera)
+            if with_camera and not cam_right.start_record(session_id, window=run.window):
+                raise RuntimeError('右相机启动记录失败')
+        except (OSError, RuntimeError) as exc:
+            if run is not None:
+                run.finish()
+            return jsonify(status='error', message=str(exc)), 500
+        images = cam_right.image_recorder if with_camera else None
+        fusion_run = run
+        record_workflow_active.set()
+        run.window.start(time.monotonic_ns())
+        run.lifecycle = 'recording'
+        threading.Thread(target=finalize_fusion_record, args=(run, images),
+                         name='fusion-record-session', daemon=True).start()
+        return jsonify(run.status())
+
+
+@app.post('/fusion-record/stop')
+def stop_fusion_record():
+    with record_command_lock:
+        if fusion_run is not None:
+            stop_fusion_record_locked(fusion_run, 'manual')
+        return jsonify(fusion_record_state())
+
+
 @app.route('/record/status')
 def record_status():
     return jsonify(record_public_state())
@@ -1155,7 +1244,7 @@ def dashboard_status():
                    fps=camera_fps_state(),
                    record=record_public_state(), speed_record=speed_record_public_state(),
                    sync=sync_coordinator.status(), conversion=sync_coordinator.conversion_status(),
-                   replay=camera_replay.status())
+                   replay=camera_replay.status(), fusion_record=fusion_record_state())
 
 
 @app.route('/start_record')
@@ -1513,6 +1602,9 @@ if __name__ == '__main__':
     try:
         run_dashboard(app, sync_coordinator)
     finally:
+        with record_command_lock:
+            if fusion_run is not None:
+                stop_fusion_record_locked(fusion_run, 'shutdown')
         vehicle_lab.shutdown()
         independent_steering.shutdown()
         for camera in (cam_left, cam_right):
@@ -1521,5 +1613,7 @@ if __name__ == '__main__':
         camera_replay.close()
         for camera in (cam_left, cam_right):
             camera.record_done.wait(3)
+        if fusion_run is not None:
+            fusion_run.done.wait(3)
         if esp32_serial is not None:
             esp32_serial.close()

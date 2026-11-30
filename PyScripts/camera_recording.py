@@ -109,8 +109,8 @@ class MjpegAviWriter:
         return b"RIFF" + struct.pack("<I", riff_size) + b"AVI " + header + b"LIST" + struct.pack("<I", movi_size) + b"movi"
 
     def write(self, jpeg):
-        if self.file.tell() + len(jpeg) + len(self.entries) * 16 > 0xFFFFFF00:
-            raise OSError("AVI 达到4GiB限制，请降低回放帧率或图像质量")
+        if self.file.tell() + len(jpeg) + (len(self.entries)+1) * 16 > 0xFFFFFF00:
+            raise OSError("AVI 达到 4 GiB 限制")
         at = self.file.tell()
         self.file.write(_chunk(b"00dc", jpeg))
         self.entries.append((at - self.movi_tag_at, len(jpeg)))
@@ -135,11 +135,12 @@ class MjpegAviWriter:
 
 
 class AsyncImageRecorder:
-    """Incremental JPEG saving for ordinary multi-source sessions; bounded RAM."""
-    def __init__(self, directory, done=None, on_done=None, queue_size=16, quality=90):
+    """Save JPEGs or a timestamp-indexed MJPEG AVI on a worker with bounded RAM."""
+    def __init__(self, directory, done=None, on_done=None, queue_size=16, quality=90, window=None):
         self.directory = Path(directory)
         self.queue = queue.Queue(queue_size)
         self.quality = quality
+        self.window = window
         self.done = done if done is not None else threading.Event()
         self.done.clear()
         self.on_done = on_done
@@ -153,7 +154,7 @@ class AsyncImageRecorder:
 
     def submit(self, frame, wall_ns, mono_ns, frame_id):
         with self.lock:
-            if not self.active:
+            if not self.active or (self.window is not None and not self.window.contains(mono_ns)):
                 return False
             try:
                 self.queue.put_nowait((frame, wall_ns, mono_ns, frame_id))
@@ -175,12 +176,14 @@ class AsyncImageRecorder:
                     "error": self.error, "finalized": self.done.is_set()}
 
     def _run(self):
+        avi = None
         try:
             # Capture/start-record holds only in-memory locks; mkdir may be slow.
             self.directory.mkdir(parents=True, exist_ok=True)
             with (self.directory / "frames.index.csv").open("x", newline="", encoding="utf-8") as file:
                 writer = csv.writer(file)
-                writer.writerow(["frame_id", "host_receive_monotonic_ns", "host_receive_unix_ns", "image_path"])
+                fields = INDEX_FIELDS + ["elapsed_ms"] if self.window is not None else INDEX_FIELDS[:3] + ["image_path"]
+                writer.writerow(fields)
                 while True:
                     with self.lock:
                         finished = not self.active and self.queue.empty()
@@ -191,9 +194,19 @@ class AsyncImageRecorder:
                     except queue.Empty:
                         continue
                     jpeg = encode_jpeg(frame, self.quality)
-                    filename = f"{wall_ns}.jpg"
-                    (self.directory / filename).write_bytes(jpeg)
-                    writer.writerow([frame_id, mono_ns, wall_ns, filename])
+                    if self.window is None:
+                        filename = f"{wall_ns}.jpg"
+                        (self.directory / filename).write_bytes(jpeg)
+                        writer.writerow([frame_id, mono_ns, wall_ns, filename])
+                    else:
+                        width, height = (frame.width, frame.height) if isinstance(frame, MjpegFrame) else frame.shape[1::-1]
+                        if avi is None:
+                            avi = MjpegAviWriter(self.directory / "video.avi", width, height)
+                        if (width, height) != (avi.width, avi.height):
+                            raise OSError("录制期间右相机分辨率改变")
+                        offset = avi.write(jpeg)
+                        writer.writerow([frame_id, mono_ns, wall_ns, offset, len(jpeg),
+                                         (mono_ns-self.window.bounds[0])/1e6])
                     with self.lock:
                         self.frames_saved += 1
                         if self.first_saved_ns is None:
@@ -207,6 +220,11 @@ class AsyncImageRecorder:
         finally:
             with self.lock:
                 self.active = False
+            if avi is not None:
+                try:
+                    avi.close(self.status()["saved_fps"])
+                except OSError as error:
+                    self.error = self.error or str(error)
             # Release queued image references promptly on a write failure.
             while True:
                 try:

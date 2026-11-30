@@ -45,6 +45,10 @@ function toggleCamera(camera) {
 
     fetch(`/toggle_cam?camera=${camera}&state=${isChecked ? 'on' : 'off'}`);
 
+    if (!isLeft) {
+        const recordCamera = document.getElementById('fusion-record-camera');
+        if (recordCamera && !recordCamera.disabled) recordCamera.checked = isChecked;
+    }
     if (!isChecked) {
         img.removeAttribute('src');
         fps.innerText = "STANDBY";
@@ -58,6 +62,8 @@ function toggleRightCam() {
 }
 
 syncCameraLayout();
+const fusionRecordCamera = document.getElementById('fusion-record-camera');
+if (fusionRecordCamera) fusionRecordCamera.checked = document.getElementById('cam-toggle-right').checked;
 
 // --- 图表初始化逻辑 ---
 const maxDataPoints = 50;
@@ -361,6 +367,58 @@ async function startRecord() {
         btn.disabled = false;
         btn.innerText = '🔴 记录右相机和车速 (3秒)';
         label.innerText = error.message;
+    }
+}
+
+let fusionRecordPending = false;
+let fusionRecordState = {};
+let fusionRecordError = '';
+function renderFusionRecord(data) {
+    const start = document.getElementById('fusion-record-start');
+    if (!data || !start) return;
+    fusionRecordState = data;
+    const stop = document.getElementById('fusion-record-stop');
+    const status = document.getElementById('fusion-record-status');
+    const recording = data.status === 'recording';
+    const busy = recording || data.status === 'saving';
+    start.disabled = busy || fusionRecordPending;
+    stop.disabled = !recording || fusionRecordPending;
+    fusionRecordCamera.disabled = busy || fusionRecordPending;
+    const counts = `${data.rows || 0} 条控制数据 · 缺样 ${data.sequence_gaps || 0} · 写盘丢样 ${data.queue_drops || 0}`;
+    const camera = data.right_camera;
+    const video = camera ? ` · 保存 ${camera.frames_saved} 帧 · 丢帧 ${camera.queue_drops || 0}` : '';
+    const mode = data.with_camera ? '控制日志和右相机' : '控制日志';
+    const elapsed = Number(data.elapsed_sec || 0).toFixed(1);
+    const labels = {
+        recording: `记录中 · ${mode} · ${elapsed} 秒 · ${counts}`,
+        saving: `正在保存${mode}…`,
+        saved: `已保存 · ${counts}${video} · ${data.folder}`,
+        error: `保存结果 · ${data.message} · ${counts}${video} · ${data.folder}`,
+    };
+    status.textContent = fusionRecordError || labels[data.status] || '空闲';
+}
+
+async function commandFusionRecord(action) {
+    if (fusionRecordPending) return;
+    fusionRecordPending = true;
+    fusionRecordError = '';
+    renderFusionRecord(fusionRecordState);
+    try {
+        const options = { method: 'POST' };
+        if (action === 'start') {
+            options.headers = { 'Content-Type': 'application/json' };
+            options.body = JSON.stringify({ with_camera: fusionRecordCamera.checked });
+        }
+        const response = await fetch(`/fusion-record/${action}`, options);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || '记录请求失败');
+        fusionRecordState = data;
+        if (window.dashboardPolling) await window.dashboardPolling.refresh();
+    } catch (error) {
+        fusionRecordError = error.message;
+    } finally {
+        fusionRecordPending = false;
+        renderFusionRecord(fusionRecordState);
     }
 }
 

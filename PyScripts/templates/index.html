@@ -92,6 +92,16 @@
         <div class="speed-record-status" id="speed-record-status">速度记录: 空闲 | 上限 10 min</div>
     </div>
 
+    <section class="replay-panel" aria-labelledby="fusion-record-title">
+        <h2 id="fusion-record-title">联合控制记录</h2>
+        <div class="replay-controls">
+            <label><input type="checkbox" id="fusion-record-camera"> 同时录制右相机</label>
+            <button id="fusion-record-start" type="button" onclick="commandFusionRecord('start')">开始记录</button>
+            <button id="fusion-record-stop" type="button" onclick="commandFusionRecord('stop')" disabled>停止并保存</button>
+        </div>
+        <div class="speed-record-status" id="fusion-record-status" role="status">空闲</div>
+    </section>
+
     <section class="replay-panel" aria-labelledby="replay-title">
         <h2 id="replay-title">右相机即时回放</h2>
         <p>开启后持续缓存最近一分钟，保存时采集继续运行。未满一分钟时保存已有画面。</p>
@@ -300,12 +310,12 @@
     </div>
 
     <script src="{{ url_for('static', filename='js/camera_preview.js') }}?v=3-grace"></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=camera-rates-5"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=fusion-record-1"></script>
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
     <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>
     <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=15-fusion-reacquisition"></script>
     <script src="{{ url_for('static', filename='js/line_response.js') }}?v=4"></script>
-    <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=6-independent"></script>
+    <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=fusion-record-1"></script>
 </body>
 </html>

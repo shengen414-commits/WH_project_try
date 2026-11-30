@@ -44,6 +44,7 @@
             onData(data) {
                 for (const [render, state] of [[global.renderFpsStats, data.fps], [global.renderSensorStats, data.sensor],
                     [global.renderRecordStatus, data.record], [global.updateSpeedRecordUI, data.speed_record],
+                    [global.renderFusionRecord, data.fusion_record],
                     [global.renderSyncState, data.sync], [global.renderSyncConversion, data.conversion],
                     [global.renderCameraReplay, data.replay],
                     [global.renderLineResponse, data.sensor && data.sensor.line_response],
