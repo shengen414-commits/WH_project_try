@@ -124,9 +124,14 @@ int main(){
     assert(pwmOutputs[14]==1500);
     packet("A5,110,2,0.500,123");
     packet("A2,110,2,1");
+    packet("A4,110,3,1,0.01,0,0.95,1");
+    checkedPacket("A4,110,2,"+std::to_string(clockMs-10)+",0.01,0,0.95");
     setESCThrottle(1800);step();
     assert(pwmOutputs[14]==1500);
     checkedPacket("A5,110,2,0.500");step();
+    assert(pwmOutputs[14]==1500); // The speed request ramps from zero.
+    assert(Serial.output.find("[FUT],110,2,10,10000,10,10,0,2,6,3\n")!=std::string::npos);
+    step(3);
     assert(pwmOutputs[14]>1500&&pwmOutputs[14]<=1640);
     lineAvailable=false;step(16);
     assert(pwmOutputs[12]==1500&&pwmOutputs[14]==1500);

@@ -301,6 +301,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_multi_source_and_speed_record_simultaneously_without_sd_commands(self):
         camera = Mock(is_active=True, available=True, record_error=None)
+        camera.record_lock = threading.Lock()
         camera.record_done = threading.Event()
         camera.record_done.set()
         camera.name = 'Right'
@@ -579,6 +580,34 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(response.mimetype, 'image/jpeg')
             self.assertFalse(response.is_streamed)
         self.assertEqual(self.client.get('/camera/preview/unknown').status_code, 404)
+
+    def test_right_preview_delivers_native_jpeg_without_decoding(self):
+        with patch.object(self.app.cam_right,'get_latest_mjpeg',return_value=b'native-fixture'), \
+             patch.object(self.app.cam_right,'get_latest_frame') as decode:
+            response = self.client.get('/camera/preview/right',buffered=True)
+        self.assertEqual(response.data,b'native-fixture')
+        self.assertEqual(response.mimetype,'image/jpeg')
+        self.assertEqual(response.headers['Cache-Control'],'no-store')
+        decode.assert_not_called()
+
+    def test_right_camera_reopens_in_decoded_mode_after_invalid_native_frames(self):
+        camera = self.app.HighSpeedCamera.__new__(self.app.HighSpeedCamera)
+        camera.name, camera.running = 'Right', True
+        camera.available = camera.native_mjpeg = camera.allow_native_mjpeg = True
+        camera.invalid_mjpeg = 0
+        camera.capture_requested = lambda: True
+        cap = Mock()
+        cap.read.return_value = (True, self.app.np.zeros((2,2,3),dtype='uint8'))
+        camera.cap = cap
+        with patch.object(camera,'_open_camera') as reopen:
+            def reopen_decoded():
+                self.assertFalse(camera.allow_native_mjpeg)
+                camera.running = False
+            reopen.side_effect = reopen_decoded
+            camera._update()
+        self.assertEqual(cap.read.call_count,3)
+        cap.release.assert_called_once()
+        reopen.assert_called_once()
 
     def test_dashboard_html_is_local_and_does_not_open_infinite_streams(self):
         response = self.client.get('/')

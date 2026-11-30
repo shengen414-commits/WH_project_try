@@ -9,9 +9,13 @@ class FusionControl {
 public:
     static constexpr float maxSpeed() { return .8f; }
     struct Geometry { float pitch, lineX, lineY, metresPerCount, wheelbase; };
+    struct Line { bool valid; uint32_t sequence; float centerChannel; };
+    enum class VisionUpdate { Rejected, Pending, Accepted };
     struct Output {
         float angle, speed, targetSpeed;
         bool routeValid, degraded;
+        bool cameraFresh, lineUsable, cameraConfirming;
+        float lateralError, headingError;
     };
 
     bool configure(Geometry g) {
@@ -23,34 +27,79 @@ public:
         return true;
     }
 
-    bool vision(uint32_t now, uint32_t stamp, float lateral, float heading, float confidence) {
+    VisionUpdate vision(uint32_t now, uint32_t stamp, float lateral, float heading, float confidence) {
         const uint32_t age = now - stamp;
-        if (age > 150 || (visionCount && int32_t(stamp - visionAt) <= 0) ||
+        if (age > visionMaxAge || (haveSeenVision && int32_t(stamp - lastVisionStamp) <= 0) ||
             !between(lateral,-.5f,.5f) || !between(heading,-.35f,.35f) ||
-            !between(confidence,.6f,1.f) || !historySize) return false;
-        const Pose* old = nullptr;
-        for (unsigned i = 0; i < historySize; ++i) {
-            const Pose& candidate = history[(next + historyCapacity - 1 - i) % historyCapacity];
-            if (int32_t(stamp - candidate.at) >= 0) { old = &candidate; break; }
+            !between(confidence,.6f,1.f) || !historySize) return VisionUpdate::Rejected;
+
+        Pose exposure{};
+        if (!poseAt(stamp,exposure)) return VisionUpdate::Rejected;
+        haveSeenVision=true;
+        lastVisionStamp=stamp;
+        const CameraLine sample={exposure,lateral,heading};
+        const Errors aligned=atLatestPose(sample);
+        const bool recovering=!haveVision || now-visionAt>visionMaxAge;
+        if (recovering) {
+            if (!pendingVision || stamp-pending.pose.at>visionMaxAge ||
+                !agrees(aligned,atLatestPose(pending),.08f,.20f)) {
+                // A first observation only establishes a candidate. While
+                // waiting for confirmation, keep the live state untouched.
+                pending=sample;
+                pendingVision=true;
+                return VisionUpdate::Pending;
+            }
+        } else if (!agrees(aligned,{errorY,errorHeading},.15f,.30f)) {
+            return VisionUpdate::Rejected;
         }
-        if (!old) return false;
-        const float yawToPath = heading - old->yaw;
-        const float aligned = lateral + std::sin(yawToPath)*(pose.x-old->x)
-                                      + std::cos(yawToPath)*(pose.y-old->y);
-        const float alignedHeading = heading + pose.yaw - old->yaw;
-        if (visionCount && now-visionAt<=150 &&
-            (std::fabs(aligned - errorY) > .15f || std::fabs(alignedHeading - errorHeading) > .3f))
-            return false;
-        const bool recovering = !visionCount || now-visionAt>150;
-        const float weight = recovering ? .65f : .25f + .3f*confidence;
-        errorY += weight*(aligned-errorY);
-        errorHeading += weight*(alignedHeading-errorHeading);
-        visionAt = stamp;
-        visionCount = recovering ? 1 : 2;
-        return true;
+
+        const float weight=recovering ? (haveVision ? .50f : .65f) : .25f+.3f*confidence;
+        errorY+=weight*(aligned.lateral-errorY);
+        errorHeading+=weight*(aligned.heading-errorHeading);
+        visionAt=stamp;
+        haveVision=true;
+        pendingVision=false;
+        return VisionUpdate::Accepted;
     }
 
-    Output update(uint32_t at, int32_t count, float yawRate, float dt, bool lineValid, float channel,
+private:
+    struct Pose { uint32_t at; float x,y,yaw; };
+    struct CameraLine { Pose pose; float lateral,heading; };
+    struct Errors { float lateral,heading; };
+
+    bool poseAt(uint32_t stamp, Pose& result) const {
+        const Pose* later=nullptr;
+        for (unsigned i = 0; i < historySize; ++i) {
+            const Pose& candidate = history[(next + historyCapacity - 1 - i) % historyCapacity];
+            if (int32_t(stamp-candidate.at)>=0) {
+                result=candidate;
+                result.at=stamp;
+                if (later && later->at!=candidate.at) {
+                    const float part=float(stamp-candidate.at)/float(later->at-candidate.at);
+                    result.x+=part*(later->x-candidate.x);
+                    result.y+=part*(later->y-candidate.y);
+                    result.yaw+=part*(later->yaw-candidate.yaw);
+                }
+                return true;
+            }
+            later=&candidate;
+        }
+        return false;
+    }
+
+    Errors atLatestPose(CameraLine line) const {
+        const float yawToPath=line.heading-line.pose.yaw;
+        return {line.lateral+std::sin(yawToPath)*(pose.x-line.pose.x)
+                            +std::cos(yawToPath)*(pose.y-line.pose.y),
+                line.heading+pose.yaw-line.pose.yaw};
+    }
+
+    static bool agrees(Errors a, Errors b, float lateralLimit, float headingLimit) {
+        return std::fabs(a.lateral-b.lateral)<=lateralLimit && std::fabs(a.heading-b.heading)<=headingLimit;
+    }
+
+public:
+    Output update(uint32_t at, int32_t count, float yawRate, float dt, Line line,
                   float requestedSpeed) {
         if (!configured) return {};
         if (haveCount) {
@@ -71,12 +120,16 @@ public:
         if (historySize < historyCapacity) ++historySize;
         errorY += distance*std::sin(errorHeading+dyaw*.5f);
         errorHeading = std::remainder(errorHeading+dyaw,6.2831853f);
-        const bool cameraFresh = visionCount>=2 && at-visionAt<=150;
+        const bool cameraFresh = haveVision && at-visionAt<=visionMaxAge;
+        bool lineValid=line.valid && between(line.centerChannel,0,7);
         if (lineValid) {
-            const float observedY = (channel-3.5f)*geometry.pitch - geometry.lineY
+            const bool newScan=!haveLineSequence || lastLineSequence!=line.sequence;
+            haveLineSequence=true;
+            lastLineSequence=line.sequence;
+            const float observedY = (line.centerChannel-3.5f)*geometry.pitch - geometry.lineY
                                     - geometry.lineX*std::tan(clamp(errorHeading,-.45f,.45f));
             if (cameraFresh && std::fabs(observedY-errorY)>.12f) lineValid = false;
-            else errorY += (cameraFresh ? .22f : .45f)*(observedY-errorY);
+            else if (newScan) errorY += (cameraFresh ? .22f : .45f)*(observedY-errorY);
         }
         const bool valid = (cameraFresh || (everTracked && lineValid && at-visionAt<=500)) &&
                            std::fabs(errorHeading)<.45f && std::fabs(errorY)<.25f;
@@ -92,19 +145,23 @@ public:
         const float speedFloor = std::fmax(.25f,velocity);
         const float angle = valid ? clamp(std::atan(geometry.wheelbase*yawTarget/speedFloor)
                                       + .12f*(yawTarget-yawRate),-.20f,.20f) : 0.f;
-        return {angle,velocity,targetSpeed,valid && everTracked,degraded};
+        return {angle,velocity,targetSpeed,valid && everTracked,degraded,cameraFresh,lineValid,
+                !cameraFresh && pendingVision && at-pending.pose.at<=visionMaxAge,
+                errorY, errorHeading};
     }
 
 private:
     static float clamp(float v,float lo,float hi) { return v<lo?lo:v>hi?hi:v; }
     static bool between(float v,float lo,float hi) { return std::isfinite(v)&&lo<=v&&v<=hi; }
     static constexpr unsigned historyCapacity = 24;
-    struct Pose { uint32_t at; float x,y,yaw; };
+    static constexpr uint32_t visionMaxAge=150;
     Pose history[historyCapacity] = {}, pose = {};
     Geometry geometry = {};
-    unsigned historySize=0,next=0,visionCount=0;
-    uint32_t visionAt=0;
+    CameraLine pending = {};
+    unsigned historySize=0,next=0;
+    uint32_t visionAt=0,lastVisionStamp=0,lastLineSequence=0;
     int32_t previousCount=0;
     float velocity=0,errorY=0,errorHeading=0;
     bool configured=false,haveCount=false,everTracked=false;
+    bool haveVision=false,haveSeenVision=false,pendingVision=false,haveLineSequence=false;
 };

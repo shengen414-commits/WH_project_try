@@ -12,7 +12,6 @@ import time
 import threading
 import re
 import numpy as np
-from collections import deque
 from datetime import datetime
 from pathlib import Path
 import sys
@@ -30,7 +29,7 @@ try:
     from .serial_connection import open_esp32_serial
     from .serial_worker import SerialWorker
     from .steering_requests import SteeringRequests
-    from .camera_recording import AsyncImageRecorder, DiskReplayBuffer
+    from .camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegFrame
     from .camera_replay import CameraReplay, register_camera_replay_routes
     from .manual_steering import ManualSteering
     from .vehicle_state.profile import ProfileStore
@@ -49,7 +48,7 @@ except ImportError:
     from serial_connection import open_esp32_serial
     from serial_worker import SerialWorker
     from steering_requests import SteeringRequests
-    from camera_recording import AsyncImageRecorder, DiskReplayBuffer
+    from camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegFrame
     from camera_replay import CameraReplay, register_camera_replay_routes
     from manual_steering import ManualSteering
     from vehicle_state.profile import ProfileStore
@@ -541,13 +540,16 @@ class HighSpeedCamera:
         self.capture_consumers = set()
         self.capture_lock = threading.Lock()
 
-        # 这里只供网页预览和单张快照读取最新帧；录制使用有容量上限的写盘队列。
-        # 保留 2 帧即可，避免常驻 420 张 640x480 BGR 图像（约 369 MiB）。
-        self.buffer = deque(maxlen=2)
-        self.latest_frame_ns = 0
+        # Preview and snapshots share the latest frame and its wall-clock stamp.
+        self.latest_snapshot_frame = None
         self.observation_frame = None
         self.running = True
         self.real_fps = 0.0
+        self.capture_fps = 0.0
+        self.negotiated_fps = 0.0
+        self.native_mjpeg = False
+        self.allow_native_mjpeg = name == 'Right' and os.environ.get('CAR_RIGHT_NATIVE_MJPEG', '1') != '0'
+        self.invalid_mjpeg = 0
 
         self.is_recording = False
         self.image_recorder = None
@@ -595,13 +597,18 @@ class HighSpeedCamera:
             actual_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             actual_fps = self.cap.get(cv2.CAP_PROP_FPS)
             actual_buffers = int(self.cap.get(cv2.CAP_PROP_BUFFERSIZE))
+            self.negotiated_fps = actual_fps if np.isfinite(actual_fps) and actual_fps > 0 else 0.0
+            self.native_mjpeg = False
+            self.invalid_mjpeg = 0
+            if self.allow_native_mjpeg and actual_fourcc in ('MJPG','JPEG'):
+                self.native_mjpeg = bool(self.cap.set(cv2.CAP_PROP_CONVERT_RGB, 0))
 
             self.available = True
             print(
                 f"✅ [{self.name}] 摄像头已初始化: "
                 f"{actual_fourcc} {actual_width}x{actual_height} "
                 f"@ {actual_fps:.1f} FPS, V4L2 buffers={actual_buffers}, "
-                f"fps_set={fps_set}"
+                f"fps_set={fps_set}, native_mjpeg={self.native_mjpeg}"
             )
 
     def _close_camera(self):
@@ -610,10 +617,12 @@ class HighSpeedCamera:
         if self.cap:
             self.cap.release()
             self.cap = None
-        self.buffer.clear()
-        self.latest_frame_ns = 0
+        self.latest_snapshot_frame = None
         self.observation_frame = None
         self.real_fps = 0.0
+        self.capture_fps = 0.0
+        self.negotiated_fps = 0.0
+        self.native_mjpeg = False
         print(f"💤 [{self.name}] 摄像头已释放硬件，进入休眠。")
 
     def capture_requested(self):
@@ -662,7 +671,7 @@ class HighSpeedCamera:
 
     def _update(self):
         stat_started_at = time.perf_counter()
-        stat_frame_count = 0
+        stat_frame_count = stat_grab_count = 0
         next_open = 0.
         next_vision_decode = 0.
         last_read_ok = time.monotonic()
@@ -670,7 +679,9 @@ class HighSpeedCamera:
             while self.running:
                 if not self.capture_requested():
                     if self.cap is not None: self._close_camera()
-                    stat_started_at = time.perf_counter(); stat_frame_count = 0
+                    stat_started_at = time.perf_counter()
+                    stat_frame_count = stat_grab_count = 0
+                    next_vision_decode = 0.
                     time.sleep(.05)
                     continue
                 if not self.available:
@@ -686,14 +697,36 @@ class HighSpeedCamera:
                         # Sleeping here would accumulate stale hardware frames.
                         ret = self.cap.grab()
                         if ret:
+                            stat_grab_count += 1
                             last_read_ok = time.monotonic()
                             if last_read_ok < next_vision_decode: continue
                             ret, frame = self.cap.retrieve()
-                            next_vision_decode = time.monotonic() + 1./30
+                            period = 1./30
+                            if next_vision_decode and last_read_ok-next_vision_decode < period:
+                                next_vision_decode += period
+                            else:
+                                next_vision_decode = last_read_ok + period
                         else: frame = None
                     else:
                         next_vision_decode = 0.
                         ret, frame = self.cap.read()
+                        if ret:
+                            stat_grab_count += 1
+                        if ret and self.native_mjpeg:
+                            try:
+                                frame = MjpegFrame.from_capture(frame)
+                            except ValueError:
+                                self.invalid_mjpeg += 1
+                                ret = False
+                                if self.invalid_mjpeg >= 3:
+                                    print(f"[{self.name}] 压缩帧不可用，切回解码采集")
+                                    self.allow_native_mjpeg = False
+                                    self._close_camera()
+                                    next_open = time.monotonic()
+                                    stat_started_at = time.perf_counter()
+                                    stat_frame_count = stat_grab_count = 0
+                            else:
+                                self.invalid_mjpeg = 0
                 except (cv2.error, OSError):
                     ret, frame = False, None
                 if not ret:
@@ -707,8 +740,7 @@ class HighSpeedCamera:
                 curr_ns = time.time_ns()
                 mono_ns = time.monotonic_ns()
                 self.frame_id += 1
-                self.buffer.append(frame)
-                self.latest_frame_ns = curr_ns
+                self.latest_snapshot_frame = (curr_ns, frame)
                 self.observation_frame = (self.frame_id, mono_ns / 1e9, frame)
                 with self.record_lock:
                     if self.is_recording:
@@ -719,11 +751,13 @@ class HighSpeedCamera:
                 if self.name == 'Right':
                     self.replay.submit(frame, curr_ns, mono_ns, self.frame_id)
                 stat_frame_count += 1
-                if stat_frame_count >= 100:
-                    stat_now = time.perf_counter()
-                    elapsed = stat_now - stat_started_at
-                    if elapsed > 0: self.real_fps = stat_frame_count / elapsed
-                    stat_started_at = stat_now; stat_frame_count = 0
+                stat_now = time.perf_counter()
+                elapsed = stat_now - stat_started_at
+                if elapsed >= 1:
+                    self.real_fps = stat_frame_count / elapsed
+                    self.capture_fps = stat_grab_count / elapsed
+                    stat_started_at = stat_now
+                    stat_frame_count = stat_grab_count = 0
         finally:
             self._close_camera()
 
@@ -739,27 +773,36 @@ class HighSpeedCamera:
                         cv2.FONT_HERSHEY_SIMPLEX, 1, (150, 150, 150), 2)
             return idle_img
 
-        if not self.available or not self.buffer:
+        if not self.available or self.latest_snapshot_frame is None:
             error_img = np.zeros((480, 640, 3), dtype=np.uint8)
             cv2.putText(error_img, f"{self.name} NO SIGNAL (/dev/video{self.src})",
                         (50, 240), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
             return error_img
 
-        frame = self.buffer[-1].copy()
-        if self.is_recording:
+        _, frame = self.get_latest_raw_frame()
+        if self.is_recording and frame is not None:
             cv2.circle(frame, (30, 30), 10, (0, 0, 255), -1)
             cv2.putText(frame, "REC", (50, 38),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
         return frame
 
+    def get_latest_mjpeg(self):
+        if not self.is_active or not self.available:
+            return None
+        latest = self.latest_snapshot_frame
+        frame = latest[1] if latest is not None else None
+        return frame.jpeg if isinstance(frame,MjpegFrame) else None
+
     def get_latest_raw_frame(self):
         """Return the newest unannotated frame for a still-image snapshot."""
-        if not self.is_active or not self.available or not self.buffer:
+        latest = self.latest_snapshot_frame
+        if not self.is_active or not self.available or latest is None:
             return None, None
-        try:
-            return self.latest_frame_ns, self.buffer[-1].copy()
-        except IndexError:
-            return None, None
+        stamp, frame = latest
+        if isinstance(frame,MjpegFrame):
+            frame = cv2.imdecode(np.frombuffer(frame.jpeg,dtype=np.uint8),cv2.IMREAD_COLOR)
+            return (stamp,frame) if frame is not None else (None,None)
+        return stamp, frame.copy()
 
 
 # =================================================================
@@ -892,6 +935,10 @@ def camera_preview(name):
     camera = {'left': cam_left, 'right': cam_right}.get(name)
     if camera is None:
         return '', 404
+    if name == 'right':
+        jpeg = camera.get_latest_mjpeg()
+        if jpeg is not None:
+            return Response(jpeg, mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
     # Preview uses a copy of the latest captured image, without opening the device again.
     frame = camera.get_latest_frame()
     if frame is None:
@@ -915,7 +962,14 @@ def video_right():
 
 @app.route('/fps_stats')
 def fps_stats():
-    return jsonify({"left": f"{cam_left.real_fps:.1f}", "right": f"{cam_right.real_fps:.1f}"})
+    return jsonify(camera_fps_state())
+
+
+def camera_fps_state():
+    return {'left': f'{cam_left.real_fps:.1f}', 'right': f'{cam_right.real_fps:.1f}',
+            'left_capture': round(cam_left.capture_fps,1), 'right_capture': round(cam_right.capture_fps,1),
+            'left_negotiated': cam_left.negotiated_fps, 'right_negotiated': cam_right.negotiated_fps,
+            'right_native_mjpeg': cam_right.native_mjpeg}
 
 
 @app.route('/capture_snapshot', methods=['POST'])
@@ -1083,6 +1137,9 @@ def record_public_state():
             live = session_recorder.status()
             state.update({key: live[key] for key in ("sample_count", "queue_drops", "sequence_gaps", "elapsed_sec")})
             state["status"] = "recording" if live["active"] else "saving"
+    with cam_right.record_lock:
+        if state.get('session_id') and state['session_id'] == cam_right.record_session_id and cam_right.image_recorder:
+            state['right_camera'] = cam_right.image_recorder.status()
     return state
 
 
@@ -1095,7 +1152,7 @@ def record_status():
 def dashboard_status():
     """One bounded UI request replaces six independently queued poll streams."""
     return jsonify(sensor=sensor_public_state(),
-                   fps={'left': f'{cam_left.real_fps:.1f}', 'right': f'{cam_right.real_fps:.1f}'},
+                   fps=camera_fps_state(),
                    record=record_public_state(), speed_record=speed_record_public_state(),
                    sync=sync_coordinator.status(), conversion=sync_coordinator.conversion_status(),
                    replay=camera_replay.status())

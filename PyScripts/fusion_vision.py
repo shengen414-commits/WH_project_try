@@ -12,7 +12,7 @@ except ImportError:
 
 
 class FusionVision:
-    def __init__(self, camera, calibration, settings, clock=time.monotonic):
+    def __init__(self, camera, calibration, settings, clock=time.monotonic, on_observation=None):
         self.camera = camera
         self.calibration = validate_camera(calibration)
         if self.calibration['latency_ms'] is None:
@@ -20,6 +20,8 @@ class FusionVision:
         self.clock = clock
         self.settings = settings
         self.latest = None
+        self.timing = None
+        self.on_observation = on_observation
         self.error = None
         self.stop_event = threading.Event()
         suffix = '.exe' if os.name == 'nt' else ''
@@ -47,9 +49,11 @@ class FusionVision:
                     image = cv2.resize(frame, (256,192), interpolation=cv2.INTER_AREA)
                     if image.ndim == 3:
                         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                    prepared = self.clock()
                     self.process.stdin.write(params+image.tobytes())
                     self.process.stdin.flush()
                     fields = self.process.stdout.readline(1024).split()
+                    detected = self.clock()
                     if not fields:
                         raise OSError('C++ 中线进程已退出')
                     self.latest = None
@@ -60,11 +64,17 @@ class FusionVision:
                         points = [(float(fields[i]), float(fields[i+1])) for i in range(2,len(fields),2)]
                         result = dict(points=points, width=256, height=192, valid=True, confidence=confidence)
                         try:
-                            self.latest = ground_observation(result, (w,h), self.calibration, read_at, last)
+                            observation = ground_observation(result, (w,h), self.calibration, read_at, last)
                         except ValueError as exc:
                             self.error = str(exc)
                         else:
+                            ready = self.clock()
+                            self.timing = (last, ready, (prepared-started)*1000,
+                                           (detected-prepared)*1000, (ready-detected)*1000)
+                            self.latest = observation
                             self.error = None
+                            if self.on_observation is not None:
+                                self.on_observation()
                     else:
                         self.error = 'C++ 检测未找到可信的直线胶带'
                 self.stop_event.wait(max(.003, .04-(self.clock()-started)))

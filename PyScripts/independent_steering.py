@@ -1,6 +1,7 @@
 """Standalone source controllers sharing the UART, camera and output gateway."""
 import copy
 from binascii import crc_hqx
+from collections import OrderedDict
 import json
 import math
 import os
@@ -65,6 +66,9 @@ class IndependentSteering:
         self.fusion_geometry=None
         self.fusion_sequence=0
         self.fusion_frame=None
+        self.fusion_wakeup=threading.Event()
+        self.fusion_host_timing=OrderedDict()
+        self.fusion_board_timing=None
         self.camera_enabled=False;self.camera_worker=None;self.camera_shutdown=threading.Event();self.camera_wakeup=threading.Event()
         self.camera_generation=0;self.camera_observation=None;self.camera_error=None;self.jpeg_at=None;self.jpeg_source_at=None;self.camera_processing_ms=None;self.camera_timings={}
         self.zero_status={};self.fault_detail=None;self.last_target_at=None;self.output_limits=None;self.detector_signature=None;self.camera_toggle_lock=threading.Lock()
@@ -168,6 +172,7 @@ class IndependentSteering:
                 raise ValueError('请等待联合转向就绪')
             self.speed_request=speed
             self.fusion_sent_at=None
+            self.fusion_wakeup.set()
 
     def _prepare_fusion(self):
         if self.fusion_profile is None:
@@ -184,12 +189,14 @@ class IndependentSteering:
             geometry['meters_per_count']*geometry['encoder_sign'],geometry['wheelbase_m'])
         self.fusion_capture(True)
         try:
-            self.fusion_vision=FusionVision(self.camera,profile['camera'],self.settings['camera'],self.clock)
+            self.fusion_vision=FusionVision(self.camera,profile['camera'],self.settings['camera'],self.clock,
+                                          on_observation=self.fusion_wakeup.set)
         except (OSError,ValueError):
             self.fusion_capture(False)
             raise
 
     def _release_fusion(self):
+        self.fusion_wakeup.set()
         vision,self.fusion_vision=self.fusion_vision,None
         if vision is not None:
             self.fusion_capture(False)
@@ -222,6 +229,9 @@ class IndependentSteering:
             if self.owned or self.worker is not None and self.worker.is_alive():raise ValueError('先关闭上一种独立模式')
             if self.error:raise ValueError(self.error)
             if source=='fusion':
+                self.fusion_wakeup=threading.Event()
+                self.fusion_host_timing.clear()
+                self.fusion_board_timing=None
                 self._prepare_fusion()
                 self.speed_request=0.
                 self.fusion_sent_at=None
@@ -291,6 +301,8 @@ class IndependentSteering:
         now=self.clock() if received is None else received
         if not self.owned:return False
         with self.lock:
+            if line.startswith('[FUT],'):
+                return self._feed_fusion_timing(line,now)
             try:
                 if line.startswith('[ASSIST_ZERO] '):
                     # Optional diagnostics cannot arm control or invalidate valid control feedback.
@@ -354,6 +366,7 @@ class IndependentSteering:
                         self.phase='calibrating' if self.source in ('imu','fusion') else 'running';self.request['status']='confirmed'
                         self.message='IMU静止标定中，请保持车身不动' if self.source=='imu' else '相机独立转向已确认'
                         if self.source=='fusion':self.message='静止标定 IMU，等待左相机和巡线观测'
+                        if self.source=='fusion':self.fusion_wakeup.set()
                         self.received=now;return True
                     if self.phase=='stopping' and f.get('active')=='0':
                         self._stopped();return True
@@ -393,14 +406,52 @@ class IndependentSteering:
             self.fusion_sent_at=now
         vision=self.fusion_vision
         observation=vision.latest if vision is not None else None
+        now=self.clock()
         status=self.timer.status(now)
         if (observation is not None and observation.sequence!=self.fusion_frame and status['valid'] and
                 0<=now-observation.time_s<=.12 and abs(observation.lateral_error_m)<=.5):
             stamp=int((observation.time_s-status['offset_s'])*1000-status['uncertainty_ms']) & 0xffffffff
             self.fusion_sequence=self.fusion_sequence%0xffffffff+1
+            timing=vision.timing
             self._write_fusion(f'A4,{self.identifier},{self.fusion_sequence},{stamp},{observation.lateral_error_m:.4f},'
                                f'{observation.heading_error_rad:.4f},{observation.confidence:.3f}')
             self.fusion_frame=observation.sequence
+            sample={'sequence':self.fusion_sequence,'send_age_ms':(now-observation.time_s)*1000,
+                    'write_ms':(self.clock()-now)*1000,'clock_uncertainty_ms':status['uncertainty_ms']}
+            if isinstance(timing,tuple) and timing[0]==observation.sequence:
+                _, ready, prepare, detector, project = timing
+                sample.update(prepare_ms=prepare,detector_ms=detector,projection_ms=project,
+                              wait_to_send_ms=max(0,(now-ready)*1000))
+            self.fusion_host_timing[self.fusion_sequence]=sample
+            if len(self.fusion_host_timing)>128:
+                self.fusion_host_timing.popitem(last=False)
+
+    def _feed_fusion_timing(self, line, now):
+        # Optional telemetry must not update the control heartbeat or fault state.
+        if self.source!='fusion' or not self.owned:return False
+        try:
+            values = list(map(int,line.split(',')[1:]))
+            if len(values) not in (8,10):return False
+            ident,sequence,age,wait,period,peak,execution,rejected = values[:8]
+            motion = {}
+            if len(values)==10:
+                speed,quality = values[8:]
+                if not 0<=speed<=800 or not 0<=quality<=7:return False
+                motion={'speed_setpoint_m_s':speed/1000,'camera_fresh':bool(quality&1),
+                        'line_usable':bool(quality&2),'camera_confirming':bool(quality&4)}
+        except ValueError:
+            return False
+        if ident!=self.identifier or not 0<=sequence<=0xffffffff or not 0<=age<=150:
+            return False
+        if not (0<=wait<=1_000_000 and 0<=period<=65535 and period<=peak<=65535
+                and 0<=execution<=1_000_000 and 0<=rejected<=0xffffffff):
+            return False
+        self.fusion_board_timing={'sequence':sequence,'receive_age_ms':age if sequence else None,
+                                  'receive_to_pwm_ms':wait/1000 if sequence else None,
+                                  'exposure_to_pwm_ms':age+wait/1000 if sequence else None,
+                                  'period_ms':period,'peak_period_ms':peak,'execution_ms':execution/1000,
+                                  'ignored_vision_frames':rejected,'reported_at':now,**motion}
+        return True
 
     def _write_fusion(self, text):
         body=text.encode('ascii')
@@ -536,24 +587,31 @@ class IndependentSteering:
             self.last_target_at=self.clock()
 
     def _work(self):
+        wake=self.fusion_wakeup if self.source=='fusion' else self.stop_event
         while not self.stop_event.is_set():
+            if wake is not self.stop_event:wake.clear()
             start=self.clock()
             try:self.step()
             except Exception as exc:self._fail(str(exc))
-            self.stop_event.wait(max(.005,.04-(self.clock()-start)))
+            wake.wait(max(.005,.04-(self.clock()-start)))
 
     def snapshot(self):
         with self.lock:
             now=self.clock()
             vision=self.fusion_vision
             ground=vision.latest if vision is not None else None
+            board=self.fusion_board_timing
+            host=self.fusion_host_timing
+            timing={'host':host[next(reversed(host))] if host else None,
+                    'esp32':{**board,'report_age_ms':max(0,(now-board['reported_at'])*1000)} if board else None,
+                    'matched_host':host.get(board['sequence']) if board else None}
             if self.phase=='stopping' and self.request['status']=='pending' and now-self.stop_at>3:
                 self.request['status']='timeout';self.message='未收到退出确认，请检查新版固件和串口，不能确认已退出'
             return {'source':self.source,'blocking':self.owned,'phase':self.phase,'message':self.message,
                     'request':dict(self.request),'firmware':dict(self.firmware),'fault_detail':copy.deepcopy(self.fault_detail),
                     'fresh':self.received is not None and 0<=now-self.received<.7,
                     'settings':copy.deepcopy(self.settings),'settings_error':self.error,
-                    'fusion':{'speed_request':self.speed_request,'vision_error':vision.error if vision else None,
+                    'fusion':{'speed_request':self.speed_request,'vision_error':vision.error if vision else None,'timing':timing,
                               'ground':{'lateral_m':ground.lateral_error_m,
                                         'heading_deg':math.degrees(ground.heading_error_rad),
                                         'confidence':ground.confidence,

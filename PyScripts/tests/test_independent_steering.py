@@ -348,16 +348,21 @@ class IndependentSteeringTests(unittest.TestCase):
             'geometry':dict(line_pitch_m=.012,line_x_m=.25,line_y_m=0,
                             meters_per_count=.001,encoder_sign=1,wheelbase_m=.30),
             'camera':{}}
-        vision=Mock(latest=None)
+        vision=Mock(latest=None,timing=None)
         self.service.fusion_capture=Mock()
-        with patch('PyScripts.independent_steering.FusionVision',return_value=vision):
+        with patch('PyScripts.independent_steering.FusionVision',return_value=vision) as make_vision:
             self.service.start('fusion')
+        on_observation=make_vision.call_args.kwargs['on_observation']
+        self.assertFalse(self.service.fusion_wakeup.is_set())
+        on_observation()
+        self.assertTrue(self.service.fusion_wakeup.is_set())
         sid=self.service.identifier
         self.service.feed(f'[ASSIST_ACK] id={sid} action=1 ok=1 source=3 lim=140 slew=400 dir=1 low=1130 high=1850')
         with self.assertRaises(ValueError):self.service.set_fusion_speed(.4)
         self.service.step()
         self.assertTrue(any(p.startswith(f'@A5,{sid},1,0.000,'.encode()) for p in self.packets))
         vision.latest=VisionObservation(self.now-.04,1,.03,.02,(.01,0,0,.01),.9)
+        vision.timing=(1,self.now-.005,1.,2.,3.)
         with patch.object(self.service.timer,'status',return_value={'valid':True,'offset_s':1.,'uncertainty_ms':3.}):
             self.service.step()
             self.service.step()
@@ -369,6 +374,24 @@ class IndependentSteeringTests(unittest.TestCase):
         self.assertEqual(int(crc),crc_hqx(body,0xffff))
         self.assertEqual(int(body.split(b',')[3]),8957)
         self.assertFalse(any(p.startswith(b'@A2,') for p in self.packets))
+        self.assertFalse(self.service.feed('[FUT],bad'))
+        self.assertFalse(self.service.feed(f'[FUT],{sid+1},1,48,7000,10,12,340,2'))
+        self.assertEqual(self.service.phase,'calibrating')
+        self.now+=.08
+        status_at=self.service.received
+        self.assertTrue(self.service.feed(f'[FUT],{sid},1,48,7000,10,12,340,2'))
+        self.assertEqual(self.service.received,status_at)
+        diagnostic=self.service.snapshot()['fusion']['timing']
+        self.assertEqual(diagnostic['esp32']['exposure_to_pwm_ms'],55)
+        self.assertEqual(diagnostic['esp32']['peak_period_ms'],12)
+        self.assertEqual(diagnostic['matched_host']['detector_ms'],2)
+        self.assertAlmostEqual(diagnostic['matched_host']['wait_to_send_ms'],5)
+        self.assertTrue(self.service.feed(f'[FUT],{sid},1,48,7000,10,12,340,2,200,6'))
+        extended=self.service.snapshot()['fusion']['timing']['esp32']
+        self.assertEqual(extended['speed_setpoint_m_s'],.2)
+        self.assertTrue(extended['camera_confirming'])
+        self.assertTrue(extended['line_usable'])
+        self.assertFalse(extended['camera_fresh'])
         self.service.feed(f'[ASSIST] id={sid} source=3 active=1 fault=0 ready=1')
         self.service.set_fusion_speed(.4)
         self.service.step()

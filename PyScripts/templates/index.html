@@ -166,6 +166,7 @@
                 <button id="fusion-speed-apply" onclick="applyFusionSpeed()" disabled>应用目标车速</button>
             </div>
             <div id="fusion-status" class="sync-hint" role="status"></div>
+            <div id="fusion-timing" class="sync-hint"></div>
             <div id="independent-status" class="sync-hint" role="status">独立转向：等待后台状态</div>
             <div id="independent-imu-calibration" class="sync-hint" role="status"></div>
             <div id="independent-observation" class="sync-hint">观测：—</div>
@@ -299,11 +300,11 @@
     </div>
 
     <script src="{{ url_for('static', filename='js/camera_preview.js') }}?v=3-grace"></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=right-recording-4"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=camera-rates-5"></script>
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
-    <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=2"></script>
+    <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>
-    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=13-fusion"></script>
+    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=15-fusion-reacquisition"></script>
     <script src="{{ url_for('static', filename='js/line_response.js') }}?v=4"></script>
     <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=6-independent"></script>
 </body>

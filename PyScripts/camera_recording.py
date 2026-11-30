@@ -4,6 +4,7 @@ Capture timestamps are host read times, not exposure times. AVI is MJPEG with
 an average playback rate; the accompanying CSV is the authoritative timeline.
 """
 import csv
+from collections import deque
 from dataclasses import dataclass
 import json
 import math
@@ -26,7 +27,48 @@ INDEX_FIELDS = ["frame_id", "host_receive_monotonic_ns", "host_receive_unix_ns",
                 "jpeg_offset", "jpeg_bytes"]
 
 
+@dataclass(frozen=True)
+class MjpegFrame:
+    """A standalone camera JPEG that can be shared by preview and recorders."""
+    jpeg: bytes
+    width: int
+    height: int
+
+    @classmethod
+    def from_capture(cls, frame):
+        if (frame is None or frame.ndim not in (1, 2) or frame.dtype != 'uint8'
+                or (frame.ndim == 2 and 1 not in frame.shape)):
+            raise ValueError('相机没有返回压缩帧')
+        data = frame.tobytes()
+        if not data.startswith(b'\xff\xd8'):
+            raise ValueError('缺少 JPEG 帧头')
+        end = data.rfind(b'\xff\xd9')
+        offset = 2
+        width = height = 0
+        huffman = False
+        # Camera JPEG headers consist of length-delimited segments up to SOS.
+        # Requiring a Huffman table keeps the saved stills standalone.
+        while offset+3 < end and offset < 65536 and data[offset] == 255:
+            marker = data[offset+1]
+            length = int.from_bytes(data[offset+2:offset+4], 'big')
+            if length < 2 or offset+2+length > end:
+                break
+            if marker == 0xC4:
+                huffman = True
+            if marker in (0xC0,0xC1,0xC2) and length >= 8:
+                height = int.from_bytes(data[offset+5:offset+7], 'big')
+                width = int.from_bytes(data[offset+7:offset+9], 'big')
+            if marker == 0xDA:
+                if width and height and huffman and offset+2+length < end:
+                    return cls(data if end+2 == len(data) else data[:end+2], width, height)
+                break
+            offset += 2+length
+        raise ValueError('相机帧不是完整的独立 JPEG')
+
+
 def encode_jpeg(frame, quality):
+    if isinstance(frame, MjpegFrame):
+        return frame.jpeg
     ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise OSError("相机 JPEG 编码失败")
@@ -104,6 +146,7 @@ class AsyncImageRecorder:
         self.lock = threading.Lock()
         self.active = True
         self.frames_saved = self.queue_drops = 0
+        self.first_saved_ns = self.last_saved_ns = None
         self.error = None
         self.thread = threading.Thread(target=self._run, name="camera-images", daemon=True)
         self.thread.start()
@@ -125,7 +168,9 @@ class AsyncImageRecorder:
 
     def status(self):
         with self.lock:
+            span = (self.last_saved_ns-self.first_saved_ns)/1e9 if self.frames_saved>1 else 0
             return {"active": self.active, "frames_saved": self.frames_saved,
+                    "saved_fps": (self.frames_saved-1)/span if span>0 else None,
                     "queue_drops": self.queue_drops, "queue_depth": self.queue.qsize(),
                     "error": self.error, "finalized": self.done.is_set()}
 
@@ -151,6 +196,9 @@ class AsyncImageRecorder:
                     writer.writerow([frame_id, mono_ns, wall_ns, filename])
                     with self.lock:
                         self.frames_saved += 1
+                        if self.first_saved_ns is None:
+                            self.first_saved_ns = mono_ns
+                        self.last_saved_ns = mono_ns
                 file.flush()
             if not self.frames_saved:
                 self.error = "录制期间没有保存相机帧"
@@ -223,10 +271,11 @@ class DiskReplayBuffer:
         self.thread = None
         self.limited_by_bytes = False
         self.busy_drops = 0
+        self.recent_saved = deque(maxlen=480)
         self.last_status = {"enabled": False, "target_fps": self.fps, "buffered_sec": 0,
                             "history_sec": history_sec, "frames_saved": 0, "cached_frames": 0,
                             "cache_bytes": 0, "queue_drops": 0, "busy_drops": 0,
-                            "rate_skips": 0, "queue_depth": 0, "error": None}
+                            "rate_skips": 0, "queue_depth": 0, "saved_fps": None, "error": None}
 
     def enable(self, enabled, fps=DEFAULT_REPLAY_FPS):
         if not math.isfinite(fps) or not 1 <= fps <= 240:
@@ -244,6 +293,7 @@ class DiskReplayBuffer:
                 self.thread.start()
             if not self.enabled or fps != self.fps:
                 self.next_due_ns = None
+                self.recent_saved.clear()
             self.fps = fps
             self.enabled = enabled
         finally:
@@ -282,12 +332,17 @@ class DiskReplayBuffer:
             return {**self.last_status, "busy": True, "busy_drops": self.busy_drops}
         try:
             parts = self.segments + ([self.current] if self.current else [])
-            cutoff = time.monotonic_ns() - self.history_ns
+            now = time.monotonic_ns()
+            cutoff = now - self.history_ns
             valid = [part for part in parts if part.last_ns >= cutoff and part.frames]
             first = max(cutoff, valid[0].first_ns) if valid else None
             last = valid[-1].last_ns if valid else None
             span = max(0, (last - first) / 1e9) if first is not None else 0
+            recent = [stamp for stamp in self.recent_saved if now-1_000_000_000<=stamp<=now]
+            saved_fps = ((len(recent)-1)*1e9/(recent[-1]-recent[0])
+                         if len(recent)>1 and recent[-1]-recent[0]>=200_000_000 else None)
             result = {"enabled": self.enabled, "target_fps": self.fps,
+                    "saved_fps": saved_fps,
                     "buffered_sec": span, "history_sec": self.history_ns / 1e9,
                     "frames_saved": self.frames_saved, "cached_frames": sum(p.frames for p in valid),
                     "cache_bytes": sum(p.bytes for p in parts), "max_cache_bytes": self.max_bytes,
@@ -377,10 +432,9 @@ class DiskReplayBuffer:
             self._delete_segment(part)
             total -= part.bytes
 
-    def _open_segment(self, frame, mono_ns):
+    def _open_segment(self, width, height, mono_ns):
         if shutil.disk_usage(self.cache_dir).free < self.min_free_bytes:
             raise OSError("磁盘剩余空间不足，回放已停止；请清理已保存录像")
-        height, width = frame.shape[:2]
         stem = uuid.uuid4().hex
         self.current = Segment(self.cache_dir / (stem + ".avi"), self.cache_dir / (stem + ".csv"),
                                mono_ns, mono_ns, width, height)
@@ -440,18 +494,23 @@ class DiskReplayBuffer:
                     continue
                 frame, wall_ns, mono_ns, frame_id = item
                 jpeg = encode_jpeg(frame, self.quality)
+                if isinstance(frame, MjpegFrame):
+                    width, height = frame.width, frame.height
+                else:
+                    height, width = frame.shape[:2]
                 with self.lock:
                     if self.current and (mono_ns - self.current.first_ns >= self.segment_ns or
-                                         (frame.shape[1], frame.shape[0]) != (self.current.width, self.current.height)):
+                                         (width, height) != (self.current.width, self.current.height)):
                         self._close_segment()
                     if not self.current:
-                        self._open_segment(frame, mono_ns)
+                        self._open_segment(width, height, mono_ns)
                     offset = self.writer.write(jpeg)
                     self.index_writer.writerow([frame_id, mono_ns, wall_ns, offset, len(jpeg)])
                     self.current.last_ns = mono_ns
                     self.current.frames += 1
                     self.current.bytes += len(jpeg) + 100
                     self.frames_saved += 1
+                    self.recent_saved.append(mono_ns)
                     self._prune(mono_ns)
         except Exception as error:
             with self.lock:

@@ -6,6 +6,7 @@
 #include "encoder.h"
 #include "line_position.h"
 #include "fusion_control.h"
+#include "fusion_speed_control.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,10 +16,21 @@ namespace {
 bool owned=false, failed=false, imuReady=false, zeroStarted=false, targetValid=false;
 bool statusPending=false,customTravel=false;
 bool fusionConfigured=false, fusionReady=false;
-uint32_t visionSequence=0;
-uint32_t motionStarted=0;
-bool monitoringMotion=false;
-float speedRequest=0, speedIntegral=0;
+uint32_t visionSequence=0, visionInputSequence=0;
+struct FusionTiming {
+    uint32_t acceptedAtUs=0, acceptedAgeMs=0, usedSequence=0, usedAgeMs=0, receiveToPwmUs=0;
+    uint32_t periodMs=0, peakPeriodMs=0, executionUs=0, ignored=0, publishedAt=0;
+};
+FusionTiming fusionTiming;
+constexpr uint32_t FUSION_TRACE_PERIOD_MS=50;
+uint32_t traceAt=0,traceSequence=0;
+struct FusionTrace {
+    char line[128];
+    int length=0;
+};
+FusionTrace trace;
+float speedRequest=0, speedSetpoint=0;
+FusionSpeedControl speedControl;
 FusionControl fusion;
 FusionControl::Output fused = {};
 int outputLow=1200,outputHigh=1800;
@@ -66,9 +78,57 @@ void acknowledge(uint32_t id,int action,bool ok,const char* rejection=nullptr) {
 }
 void fail(const char* why) {
     failed=true;reason=why;targetValid=false;target=0;
-    speedRequest=0;
+    speedRequest=speedSetpoint=0;
+    fused.targetSpeed=0;
+    speedControl.reset();
     output=steeringCenterUs();centerSteeringOutput();setESCSteeringInhibit(true);
 }
+
+void publishFusionTiming(uint32_t now) {
+    auto& t=fusionTiming;
+    if (!owned || source!=3 || now-t.publishedAt<200) return;
+    if (statusPending || ackLength || now-published>=200) return;
+    char line[96];
+    const int quality=(fused.cameraFresh ? 1 : 0) | (fused.lineUsable ? 2 : 0) | (fused.cameraConfirming ? 4 : 0);
+    const int n=snprintf(line,sizeof(line),"[FUT],%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%d,%d\n",
+                         (unsigned long)session,(unsigned long)t.usedSequence,(unsigned long)t.usedAgeMs,
+                         (unsigned long)t.receiveToPwmUs,(unsigned long)t.periodMs,
+                         (unsigned long)t.peakPeriodMs,(unsigned long)t.executionUs,(unsigned long)t.ignored,
+                         (int)std::lround(speedSetpoint*1000),quality);
+    // Report only after normal status and ACKs have had an opportunity to send.
+    if (n>0 && n<(int)sizeof(line) && Serial.availableForWrite()>=n) {
+        Serial.write((const uint8_t*)line,n);
+    }
+    t.publishedAt=now;
+}
+
+void sampleFusionTrace(uint32_t now) {
+    const bool ready=owned && !failed && fusionReady;
+    const int flags=(owned?1:0) | (ready?2:0) | (owned && fused.routeValid?4:0) |
+                    (owned && fused.cameraFresh?8:0) | (owned && fused.lineUsable?16:0) |
+                    (owned && fused.cameraConfirming?32:0) | (owned && fused.degraded?64:0) |
+                    (failed?128:0) | (owned && fusionConfigured && imuReady?256:0);
+    const int n=snprintf(trace.line,sizeof(trace.line),
+        "[FLOG],%lu,%lu,%lu,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s\n",
+        (unsigned long)session,(unsigned long)++traceSequence,(unsigned long)now,
+        (int)std::lround(speedRequest*1000),(int)std::lround(fused.targetSpeed*1000),
+        (int)std::lround(speedSetpoint*1000),(int)std::lround(fused.speed*1000),
+        (int)std::lround(output),escSteeringState().pwm,
+        (int)std::lround(fused.lateralError*1000),(int)std::lround(fused.headingError*1000),
+        (int)std::lround(rate*17.4532925f),flags,reason);
+    trace.length=n>0 && n<(int)sizeof(trace.line)?n:0;
+    traceAt=now;
+}
+
+void publishFusionTrace(uint32_t now) {
+    if (owned && source==3 && now-traceAt>=FUSION_TRACE_PERIOD_MS)
+        sampleFusionTrace(now);
+    if (!statusPending && !ackLength && trace.length && Serial.availableForWrite()>=trace.length) {
+        Serial.write((const uint8_t*)trace.line,trace.length);
+        trace.length=0;
+    }
+}
+
 void publish(uint32_t now) {
     if(statusPending || uint32_t(now-published)>=200) {
         char line[144];
@@ -95,6 +155,8 @@ void publish(uint32_t now) {
             (unsigned long)session,(unsigned long)imuAt,heading,rate);
         if(n>0 && n<(int)sizeof(line) && Serial.availableForWrite()>=n) {Serial.write((const uint8_t*)line,n);imuPublished=now;}
     }
+    publishFusionTiming(now);
+    publishFusionTrace(now);
 }
 }
 
@@ -102,9 +164,18 @@ bool independentSteeringBlocking(){return owned;}
 void stopIndependentSteering(const char* why) {
     if(!owned)return;
     if(usesImu())endMPU6050Sensor();
-    if(source==3)setESCAutonomous(false);
+    if(source==3) {
+        setESCAutonomous(false);
+        speedRequest=speedSetpoint=0;
+        fused.targetSpeed=0;
+        speedControl.reset();
+    }
     owned=false;customTravel=false;failed=false;imuReady=false;targetValid=false;target=0;reason=why;
     output=steeringCenterUs();centerSteeringOutput();if(!escSteeringState().rcMode)setESCSteeringInhibit(false);
+    if(source==3) {
+        sampleFusionTrace(millis());
+        fused={};
+    }
     published=millis()-200;statusPending=true;publish(millis());
 }
 bool handleIndependentSteeringPacket(const char* packet) {
@@ -149,9 +220,14 @@ bool handleIndependentSteeringPacket(const char* packet) {
                 fusion = FusionControl{};
                 fused = {};
                 fusionConfigured=fusionReady=false;
-                speedRequest=speedIntegral=0;
-                monitoringMotion=false;
-                visionSequence=0;
+                speedRequest=speedSetpoint=0;
+                speedControl.reset();
+                visionSequence=visionInputSequence=0;
+                fusionTiming = FusionTiming{};
+                fusionTiming.publishedAt=started-100;
+                traceAt=started-FUSION_TRACE_PERIOD_MS;
+                traceSequence=0;
+                trace.length=0;
                 setESCAutonomous(true);
             }
         }
@@ -166,7 +242,10 @@ bool handleIndependentSteeringPacket(const char* packet) {
     }
     if (owned && source==3 && !failed) {
         char body[96];
-        if (!verifiedFrame(packet,body)) return true;
+        if (!verifiedFrame(packet,body)) {
+            if (packet[1]=='4') ++fusionTiming.ignored;
+            return true;
+        }
         FusionControl::Geometry geometry{};
         if (sscanf(body+1,"6,%lu,%f,%f,%f,%f,%f %c",&id,&geometry.pitch,&geometry.lineX,
                    &geometry.lineY,&geometry.metresPerCount,&geometry.wheelbase,&extra)==6 && id==session) {
@@ -186,16 +265,27 @@ bool handleIndependentSteeringPacket(const char* packet) {
         }
         unsigned long stamp;
         float lateral, angle, confidence;
-        if (sscanf(body+1,"4,%lu,%lu,%lu,%f,%f,%f %c",&id,&seq,&stamp,&lateral,&angle,&confidence,&extra)==6 &&
-            id==session && seq>0 && seq<=UINT32_MAX && stamp<=UINT32_MAX && newer(seq,visionSequence) &&
-            fusionConfigured && imuReady && fusion.vision(millis(),stamp,lateral,angle,confidence))
-            visionSequence=seq;
+        if (packet[1]=='4') {
+            const uint32_t rxUs=micros();
+            const uint32_t rxMs=millis();
+            if (sscanf(body+1,"4,%lu,%lu,%lu,%f,%f,%f %c",&id,&seq,&stamp,&lateral,&angle,&confidence,&extra)==6 &&
+                id==session && seq>0 && seq<=UINT32_MAX && stamp<=UINT32_MAX && newer(seq,visionInputSequence) &&
+                fusionConfigured && imuReady) {
+                const auto result=fusion.vision(rxMs,stamp,lateral,angle,confidence);
+                if (result!=FusionControl::VisionUpdate::Rejected) visionInputSequence=seq;
+                if (result==FusionControl::VisionUpdate::Accepted) {
+                    visionSequence=seq;
+                    fusionTiming.acceptedAtUs=rxUs;
+                    fusionTiming.acceptedAgeMs=rxMs-uint32_t(stamp);
+                } else if (result==FusionControl::VisionUpdate::Rejected) ++fusionTiming.ignored;
+            } else ++fusionTiming.ignored;
+        }
     }
     return true; // Reserved packet family: no fallback to unrelated commands.
 }
 void updateIndependentSteering() {
     flushAck();const uint32_t now=millis();
-    if(!owned){if(statusPending)publish(now);return;}
+    if(!owned){if(statusPending || trace.length)publish(now);return;}
     const auto drive=escSteeringState();
     if(drive.rcMode){stopIndependentSteering("rc_takeover");return;}
     if(drive.emergency||drive.debugNeutral||steeringDebugActive()){stopIndependentSteering("interrupted");return;}
@@ -235,16 +325,22 @@ void updateIndependentSteering() {
     if(uint32_t(now-received)>WATCHDOG_MS){fail("host_target_stale");publish(now);return;}
     const uint32_t dt=uint32_t(now-updated);
     if(dt>=10) {
+        const uint32_t controlStartUs=source==3 ? micros() : 0;
+        if (source==3) {
+            fusionTiming.periodMs=dt>65535 ? 65535 : dt;
+            if (fusionTiming.periodMs>fusionTiming.peakPeriodMs)
+                fusionTiming.peakPeriodMs=fusionTiming.periodMs;
+        }
         if(dt>100){fail("control_gap");publish(now);return;}
         updated=now;
         if(source==3) {
-            LineSensorFrame frame;
+            LineSensorFrame frame{};
             LinePosition line{};
             const bool lineFresh=readLineSensorFrame(frame) && now-frame.timeMs<=40;
             if(lineFresh) line=estimateLinePosition(frame);
             const float elapsed=dt*.001f;
             fused=fusion.update(now,readEncoderPosition(),rate*.0174532925f,elapsed,
-                                lineFresh && line.valid(),line.centerChannel,speedRequest);
+                                {lineFresh && line.valid(),frame.sequence,line.centerChannel},speedRequest);
             if (!fused.routeValid) {
                 if (fusionReady) fail("fusion_route_lost");
                 else if (now-started>8000) fail("fusion_observation_timeout");
@@ -258,21 +354,10 @@ void updateIndependentSteering() {
                 speedRequest=0;
             }
             if (fused.speed<-.15f || fused.speed>1.1f) {fail("fusion_speed_out_of_range");publish(now);return;}
-            if (fused.targetSpeed<=.02f) {
-                monitoringMotion=false;
-                speedIntegral=0;
-                writeESCAutonomous(1500);
-            } else {
-                const float error=fused.targetSpeed-fused.speed;
-                speedIntegral=clamp(speedIntegral+18*error*elapsed,0,28);
-                const int drivePwm=fused.speed>fused.targetSpeed+.08f ? 1500 :
-                    (int)std::lround(clamp(1551+85*error+speedIntegral,1500,1640));
-                if (drivePwm>1550 && fused.speed<.03f) {
-                    if (!monitoringMotion) {monitoringMotion=true;motionStarted=now;}
-                    if (now-motionStarted>1000) {fail("fusion_no_motion");publish(now);return;}
-                } else monitoringMotion=false;
-                writeESCAutonomous(drivePwm);
-            }
+            const auto drive=speedControl.update(now,elapsed,fused.targetSpeed,fused.speed);
+            if (drive.noMotion) {fail("fusion_no_motion");publish(now);return;}
+            speedSetpoint=drive.setpointMps;
+            writeESCAutonomous(drive.pwm);
             const float degrees=std::fabs(fused.angle)*57.2957795f;
             // Manual reference near centre: about 100 us at 9 degrees,
             // then another 50 us at 12 degrees, on either side.
@@ -283,6 +368,15 @@ void updateIndependentSteering() {
         const float desired=clamp(steeringCenterUs()+direction*target*amplitude,outputLow,outputHigh);
         output=clamp(desired,output-slew*dt*.001f,output+slew*dt*.001f);
         if(!(customTravel?writeIndependentSteeringPulse((int)std::lround(output),outputLow,outputHigh):writeAutomaticSteeringPulse((int)std::lround(output)))){fail("steering_output_failed");publish(now);return;}
+        if (source==3) {
+            const uint32_t writtenUs=micros();
+            fusionTiming.executionUs=writtenUs-controlStartUs;
+            if (visionSequence && visionSequence!=fusionTiming.usedSequence) {
+                fusionTiming.usedSequence=visionSequence;
+                fusionTiming.usedAgeMs=fusionTiming.acceptedAgeMs;
+                fusionTiming.receiveToPwmUs=writtenUs-fusionTiming.acceptedAtUs;
+            }
+        }
         reason=source==3 && fused.degraded ? "fusion_limited" : targetValid?"tracking":"waiting_target";
     }
     publish(now);

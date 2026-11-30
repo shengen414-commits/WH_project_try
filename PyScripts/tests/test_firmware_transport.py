@@ -7,6 +7,18 @@ from pathlib import Path
 
 class FirmwareTransportTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('g++'), 'host g++ is optional')
+    def test_fusion_reacquisition_and_speed_controller(self):
+        root=Path(__file__).resolve().parents[2]
+        source=Path(__file__).resolve().parent/'firmware_stubs'/'test_fusion_control.cpp'
+        with tempfile.TemporaryDirectory() as directory:
+            executable=Path(directory)/'fusion_test.exe'
+            result=subprocess.run(['g++','-std=c++11','-Wall','-Wextra','-Werror',
+                                   '-I',str(root/'PIO_RotationmitCamera/include'),
+                                   str(source),'-o',str(executable)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            subprocess.run([str(executable)],check=True,timeout=5)
+
+    @unittest.skipUnless(shutil.which('g++'), 'host g++ is optional')
     def test_independent_gateway_watchdog_sessions_mount_and_no_auto_recovery(self):
         root=Path(__file__).resolve().parents[2]
         stubs=Path(__file__).resolve().parent/'firmware_stubs'

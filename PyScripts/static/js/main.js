@@ -149,10 +149,13 @@ syncChartVisibility();
 // --- 后台数据轮询 ---
 function renderFpsStats(data) {
     if (document.getElementById('cam-toggle-left').checked) {
-        document.getElementById('fps-left').innerText = "实时: " + data.left + " FPS";
+        const capture = data.left_capture > 0 ? `采集 ${data.left_capture.toFixed(1)} / ` : '';
+        document.getElementById('fps-left').innerText = `${capture}检测取帧 ${data.left} FPS`;
     }
     if (document.getElementById('cam-toggle-right').checked) {
-        document.getElementById('fps-right').innerText = "实时: " + data.right + " FPS";
+        const negotiated = data.right_negotiated > 0 ? ` / 协商 ${data.right_negotiated.toFixed(1)} FPS` : '';
+        const format = data.right_native_mjpeg ? ' · MJPEG 直存' : '';
+        document.getElementById('fps-right').innerText = `采集 ${data.right} FPS${negotiated}${format}`;
     }
 }
 
@@ -331,11 +334,15 @@ function captureSnapshot() {
 function renderRecordStatus(data) {
     const btn = document.getElementById('rec-btn');
     const label = document.getElementById('record-status');
+    const camera = data.right_camera;
+    const images = camera ? ` | 右相机 ${camera.frames_saved} 帧` +
+        (Number.isFinite(camera.saved_fps) ? ` · ${camera.saved_fps.toFixed(1)} FPS` : '') +
+        ` | 丢帧 ${camera.queue_drops || 0}` : '';
     btn.disabled = !!data.active;
     btn.innerText = data.active ? (data.status === 'recording' ? '⏳ 正在记录右相机和车速...' : '💾 正在保存图片和匹配数据...') : '🔴 记录右相机和车速 (3秒)';
     if (data.status === 'error') label.innerText = `多源记录失败: ${data.message}`;
-    else if (data.status === 'saved') label.innerText = `已保存 ${data.sample_count || 0} 条传感器数据 | 缺样 ${data.sequence_gaps || 0} | 写盘丢样 ${data.queue_drops || 0}`;
-    else if (data.active) label.innerText = `多源记录: ${data.status === 'recording' ? '记录中' : '保存中'} | ${data.sample_count || 0} samples`;
+    else if (data.status === 'saved') label.innerText = `已保存 ${data.sample_count || 0} 条传感器数据 | 缺样 ${data.sequence_gaps || 0} | 写盘丢样 ${data.queue_drops || 0}${images}`;
+    else if (data.active) label.innerText = `多源记录: ${data.status === 'recording' ? '记录中' : '保存中'} | ${data.sample_count || 0} samples${images}`;
 }
 async function refreshRecordStatus() {
     if (window.dashboardPolling) return window.dashboardPolling.refresh();

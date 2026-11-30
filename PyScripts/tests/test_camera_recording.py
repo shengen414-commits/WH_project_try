@@ -11,7 +11,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from PyScripts.camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegAviWriter, encode_jpeg, export_replay
+from PyScripts.camera_recording import AsyncImageRecorder, DiskReplayBuffer, MjpegAviWriter, MjpegFrame, encode_jpeg, export_replay
 
 
 class RecordingTests(unittest.TestCase):
@@ -87,6 +87,37 @@ class RecordingTests(unittest.TestCase):
         with (recorder.directory / 'frames.index.csv').open(newline='') as file:
             self.assertEqual([row['frame_id'] for row in csv.DictReader(file)], ['1', '2'])
         self.assertTrue(json.loads((recorder.directory / 'recording.json').read_text())['finalized'])
+
+    def test_camera_jpeg_is_saved_verbatim_by_both_recorders(self):
+        jpeg = encode_jpeg(self.frame, 80)
+        raw = np.frombuffer(jpeg+b'\x00\x00',dtype=np.uint8).reshape(1,-1)
+        frame = MjpegFrame.from_capture(raw)
+        self.assertEqual((frame.width,frame.height),(64,48))
+        with self.assertRaises(ValueError):
+            MjpegFrame.from_capture(raw[:,:-4])
+        buffer = self.buffer()
+        with patch('PyScripts.camera_recording.cv2.imencode',side_effect=AssertionError('must not re-encode')):
+            recorder = AsyncImageRecorder(self.root / 'images')
+            buffer.enable(True, fps=30)
+            now = time.monotonic_ns()
+            for i in range(3):
+                stamp = now-300_000_000+i*100_000_000
+                self.assertTrue(recorder.submit(frame,100+i,stamp,i))
+                deadline = time.monotonic()+2
+                while not buffer.submit(frame,100+i,stamp,i):
+                    self.assertLess(time.monotonic(),deadline)
+                    time.sleep(.002)
+            recorder.finish()
+            self.assertTrue(recorder.done.wait(3))
+            self.assertAlmostEqual(recorder.status()['saved_fps'],10.)
+            self.assertEqual((recorder.directory / '100.jpg').read_bytes(),jpeg)
+            snapshot = buffer.snapshot(now)
+            folder = self.root / 'export'; folder.mkdir()
+            result = export_replay(buffer,snapshot,folder,'Right')
+            self.assertEqual(result['frames'],3)
+            video = folder / result['video']
+            self.assertEqual(video.read_bytes().count(jpeg),3)
+        self.assertEqual(len(self.decode(video)[1]),3)
 
     def test_queue_overflow_and_write_error_are_visible(self):
         with patch('threading.Thread.start'):

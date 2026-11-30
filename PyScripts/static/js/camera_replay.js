@@ -17,7 +17,9 @@
             const drops = (cam.queue_drops || 0) + (cam.busy_drops || 0);
             const status = cam.error ? `错误：${cam.error}` : (cam.enabled ? '缓存中' : '未开启');
             return `${name}：${status} | 已缓存 ${(cam.buffered_sec || 0).toFixed(1)} / ${cam.history_sec || data.history_sec || 60} 秒` +
-                ` | 目标 ${cam.target_fps || 200} fps | 缓存 ${((cam.cache_bytes || 0) / 1048576).toFixed(1)} MiB` +
+                ` | 目标 ${cam.target_fps || 200} FPS` +
+                (cam.enabled ? ` | 实存 ${Number.isFinite(cam.saved_fps) ? cam.saved_fps.toFixed(1) : '—'} FPS` : '') +
+                ` | 缓存 ${((cam.cache_bytes || 0) / 1048576).toFixed(1)} MiB` +
                 ` | 丢帧 ${drops}` + (cam.limited_by_bytes ? ' | 容量限制，历史可能不足一分钟' : '');
         }).join('\n');
         const coverage = Object.entries(job.cameras || {}).map(([name, cam]) => `${name} ${(cam.coverage_sec || 0).toFixed(1)}秒 / ${cam.frames}帧`).join('；');

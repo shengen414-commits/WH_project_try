@@ -48,10 +48,35 @@
         el('fusion-speed-apply').disabled=busy||!fusionReady;
         if(!fusionReady)el('fusion-speed').value=0;
         const ground=data.fusion?.ground;
+        const timing=data.fusion?.timing;
+        const board=timing?.esp32;
+        const boardFresh=board&&board.report_age_ms<700;
+        const hasQuality=boardFresh&&typeof board.camera_fresh==='boolean';
         el('fusion-status').textContent=fusionActive?
-            `设定 ${formats(data.fusion?.speed_request)} m/s | 固件目标 ${data.firmware?.goal||'—'} m/s | 实测 ${data.firmware?.v||'—'} m/s | 电调 ${data.firmware?.esc||'—'} μs`+
+            `设定 ${formats(data.fusion?.speed_request)} m/s | 当前允许目标 ${data.firmware?.goal||'—'} m/s`+
+            (hasQuality?` | 调速目标 ${formats(board.speed_setpoint_m_s)} m/s`:'')+
+            ` | 实测 ${data.firmware?.v||'—'} m/s | 电调 ${data.firmware?.esc||'—'} μs`+
+            (hasQuality?` | 视觉${board.camera_fresh?'已确认':board.camera_confirming?'重捕获确认中':'未就绪'}、巡线${board.line_usable?'可用':'不可用'}`:'')+
             (ground?` | C++ 视觉 ${formats(ground.lateral_m,3)} m / ${formats(ground.heading_deg,1)}° | 置信度 ${formats(ground.confidence)} | ${formats(ground.age_ms,0)} ms`:'')+
             (data.fusion?.vision_error?' | '+data.fusion.vision_error:''):'';
+        const host=boardFresh&&board.sequence ? timing.matched_host : timing?.host;
+        const stage=(label,value)=>`${label} ${formats(value,1)} ms`;
+        const stages=[];
+        if(host){
+            stages.push(stage('视觉处理',host.prepare_ms+host.detector_ms+host.projection_ms),
+                        stage('发包等待',host.wait_to_send_ms),stage('串口写入调用',host.write_ms),
+                        stage('时钟误差估计',host.clock_uncertainty_ms));
+        }
+        if(boardFresh){
+            if(board.sequence){
+                stages.push(stage('ESP32 收到时帧龄',board.receive_age_ms),
+                            stage('验包到写 PWM',board.receive_to_pwm_ms),
+                            stage('曝光到写 PWM 估计',board.exposure_to_pwm_ms));
+            }
+            stages.push(`ESP32 周期 ${board.period_ms} / 本次峰值 ${board.peak_period_ms} ms`,
+                        stage('控制执行',board.execution_ms),`忽略视觉帧 ${board.ignored_vision_frames}`);
+        }else if(fusionActive&&data.blocking)stages.push(board?'ESP32 延迟回报过期':'等待新版固件延迟回报');
+        el('fusion-timing').textContent=fusionActive ? stages.join(' | ') : '';
         for(const source of ['imu','camera']){
             el(`independent-${source}-on`).disabled=busy||blocked||cameraBusy;
             el(`independent-${source}-form`).querySelectorAll('input,select,button').forEach(c=>c.disabled=busy||blocked);
