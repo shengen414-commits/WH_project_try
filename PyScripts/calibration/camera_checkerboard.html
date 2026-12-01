@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>左相机棋盘格标定板</title>
+    <style>
+        :root { color-scheme: dark; font: 14px system-ui, "Microsoft YaHei", sans-serif; background: #17222c; color: #e8f2f9; }
+        * { box-sizing: border-box; }
+        body { margin: 0; }
+        main { min-height: 320px; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+        header, footer { padding: 10px 16px; background: #101922; }
+        header { border-bottom: 1px solid #395061; }
+        h1 { font-size: 18px; margin: 0 0 5px; }
+        p { margin: 0; }
+        .design, .hint { color: #b5c7d5; line-height: 1.5; }
+        #dimensions { margin-top: 5px; color: #9edcf2; font-weight: 600; font-variant-numeric: tabular-nums; }
+        #stage { min-width: 0; min-height: 0; display: grid; place-items: center; margin: 6px; }
+        canvas { display: block; image-rendering: pixelated; }
+        canvas[hidden] { display: none; }
+        footer { border-top: 1px solid #395061; }
+        summary { color: #acdff5; cursor: pointer; }
+        .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 8px 0; }
+        .controls label { display: flex; flex-direction: column; gap: 4px; }
+        input, button { font: inherit; border: 1px solid #587386; border-radius: 5px; padding: 5px 8px; }
+        input { width: 100px; color: inherit; background: #17222c; }
+        button { color: #f3faff; background: #24556c; cursor: pointer; }
+        :focus-visible { outline: 2px solid #91dcfb; outline-offset: 3px; }
+        #ruler { position: relative; width: min(320px, 100%); height: 10px; margin: 8px 0; border: 1px solid #edf7ff; border-top: 0; }
+        #feedback { color: #ffe19e; line-height: 1.5; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>左相机棋盘格标定板</h1>
+        <p class="design">10 × 7 格 · 9 × 6 个内角点 · 100% 时格宽 25 mm</p>
+        <p id="dimensions" role="status"></p>
+    </header>
+    <div id="stage">
+        <canvas id="board" width="0" height="0" role="img" aria-label="10 列、7 行黑白方格，四周有白边"></canvas>
+    </div>
+    <footer>
+        <details>
+            <summary>用尺校准屏幕尺寸并设置倍率</summary>
+            <div id="ruler" role="img" aria-label="量取白色标尺两端之间的距离"></div>
+            <p class="hint">量白线两端之间的实际长度。拍同一组照片时保持窗口大小、显示器和浏览器缩放一致。</p>
+            <form id="measure" class="controls">
+                <label>白线实测长度（mm）<input id="ruler-mm" inputmode="decimal" type="number" min="10" max="1000" step="any" required></label>
+                <button>应用实测尺寸</button>
+                <label>目标倍率（%）<input id="requested-scale" inputmode="decimal" type="number" min="20" max="100" step="any" value="100"></label>
+            </form>
+            <p class="hint">右半屏空间不足时，棋盘格会自动缩小。请记录上方显示的实际倍率和实测单格尺寸。</p>
+            <p id="feedback" role="status"></p>
+        </details>
+    </footer>
+</main>
+<script>
+    const columns = 10, rows = 7, squareMm = 25;
+    const stage = document.getElementById('stage');
+    const board = document.getElementById('board');
+    const ruler = document.getElementById('ruler');
+    const requestedScale = document.getElementById('requested-scale');
+    const feedback = document.getElementById('feedback');
+    let rulerCalibration = null;
+
+    function draw() {
+        const dpr = window.devicePixelRatio || 1;
+        if (rulerCalibration && rulerCalibration.dpr !== dpr) {
+            rulerCalibration = null;
+            feedback.textContent = '浏览器缩放或显示器设置有变化，请重新量尺。';
+        }
+        const cssPixelsPerMm = rulerCalibration?.cssPixelsPerMm ?? 96 / 25.4;
+        const requested = requestedScale.validity.valid && requestedScale.value !== '' ? requestedScale.valueAsNumber : 100;
+        const area = stage.getBoundingClientRect();
+        // Keep one full white square on each edge and an integer device-pixel square size.
+        const boardColumns = columns + 2, boardRows = rows + 2;
+        const sidePx = Math.floor(dpr * Math.min(squareMm*cssPixelsPerMm*requested/100,
+            area.width/boardColumns, area.height/boardRows));
+        const dimensions = document.getElementById('dimensions');
+        if (sidePx < 1) {
+            board.hidden = true;
+            dimensions.textContent = '请增大窗口以显示棋盘格。';
+            return;
+        }
+        board.hidden = false;
+        board.width = boardColumns * sidePx;
+        board.height = boardRows * sidePx;
+        board.style.width = `${board.width/dpr}px`;
+        board.style.height = `${board.height/dpr}px`;
+        const context = board.getContext('2d');
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, board.width, board.height);
+        context.fillStyle = '#000';
+        for (let row = 0; row < rows; row++) {
+            for (let column = row % 2; column < columns; column += 2) {
+                context.fillRect((column+1)*sidePx, (row+1)*sidePx, sidePx, sidePx);
+            }
+        }
+        const displayedMm = sidePx/dpr/cssPixelsPerMm;
+        const percentage = (100*displayedMm/squareMm).toFixed(2);
+        dimensions.textContent = `显示倍率 ${percentage}% · 单格 ${displayedMm.toFixed(2)} mm · ${rulerCalibration ? '已用尺校准' : '屏幕尺寸估算'}`;
+    }
+
+    document.getElementById('measure').addEventListener('submit', event => {
+        event.preventDefault();
+        rulerCalibration = {
+            cssPixelsPerMm: ruler.getBoundingClientRect().width/document.getElementById('ruler-mm').valueAsNumber,
+            dpr: window.devicePixelRatio || 1,
+        };
+        feedback.textContent = '尺量结果已应用。';
+        draw();
+    });
+    requestedScale.addEventListener('input', draw);
+    new ResizeObserver(draw).observe(stage);
+    window.addEventListener('resize', draw);
+    draw();
+</script>
+</body>
+</html>
