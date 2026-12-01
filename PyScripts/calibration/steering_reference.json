@@ -32,6 +32,32 @@
       "included_in_interpolation": false
     }
   ],
+  "near_center_response": {
+    "source": "user_reported_outbound_sweeps",
+    "step_us": 5,
+    "sweeps": [
+      {
+        "side": "left",
+        "visible_wheel_motion_us": 1525,
+        "observations": [
+          {"pulse_us": 1505, "servo_arm": "开始转动", "front_wheel": "轻微转动"},
+          {"pulse_us": 1510, "servo_arm": "未见进一步转动", "front_wheel": "未见进一步转动"},
+          {"pulse_us": 1515, "servo_arm": "未见进一步转动", "front_wheel": "未见进一步转动"},
+          {"pulse_us": 1520, "servo_arm": "未见进一步转动", "front_wheel": "未见进一步转动"},
+          {"pulse_us": 1525, "servo_arm": "再次转动", "front_wheel": "明显转动"}
+        ]
+      },
+      {
+        "side": "right",
+        "visible_wheel_motion_us": 1460,
+        "observations": [
+          {"pulse_us": 1480, "servo_arm": "开始转动", "front_wheel": "未见转动"},
+          {"pulse_us": 1460, "servo_arm": "再次转动", "front_wheel": "明显转动"},
+          {"pulse_us": 1445, "servo_arm": "再次转动", "front_wheel": "比 1460 μs 转得更多"}
+        ]
+      }
+    ]
+  },
   "notes": [
     "原CSV角度为绝对值；根据用户确认，PWM小于1500为右转、大于1500为左转。",
     "1500/0是用户指定的参考中位；CSV没有1500测量行。",

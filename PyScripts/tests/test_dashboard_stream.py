@@ -218,6 +218,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertFalse(status.get_json()['pressure']['connected'])
 
+    def test_dashboard_shows_reported_near_center_steering_response(self):
+        html = self.client.get('/').get_data(as_text=True)
+        self.assertIn('id="near-center-response"', html)
+        self.assertIn('左 1525 μs · 右 1460 μs', html)
+        self.assertIn('比 1460 μs 转得更多', html)
+        self.assertIn('实测角度和回程数据待补', html)
+
     def test_combined_status_contains_all_ui_data(self):
         response = self.client.get('/dashboard/status')
         self.assertEqual(response.status_code, 200)

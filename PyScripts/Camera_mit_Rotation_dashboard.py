@@ -33,6 +33,7 @@ try:
     from .fusion_recording import FusionRecording, TRACE_PREFIX, decode_trace
     from .camera_replay import CameraReplay, register_camera_replay_routes
     from .manual_steering import ManualSteering
+    from .steering_reference import load_reference
     from .vehicle_state.profile import ProfileStore
     from .vehicle_state.profile import calibration_status
     from .vehicle_state.service import VehicleLab
@@ -53,6 +54,7 @@ except ImportError:
     from fusion_recording import FusionRecording, TRACE_PREFIX, decode_trace
     from camera_replay import CameraReplay, register_camera_replay_routes
     from manual_steering import ManualSteering
+    from steering_reference import load_reference
     from vehicle_state.profile import ProfileStore
     from vehicle_state.profile import calibration_status
     from vehicle_state.service import VehicleLab
@@ -870,7 +872,13 @@ register_camera_replay_routes(app, camera_replay)
 
 @app.route('/')
 def index():
-    return Response(render_template('index.html'), headers={'Cache-Control': 'no-store'})
+    try:
+        steering_reference = load_reference().snapshot()
+    except (OSError, ValueError) as exc:
+        app.logger.warning('舵机实测参考未载入：%s', exc)
+        steering_reference = None
+    return Response(render_template('index.html', steering_reference=steering_reference),
+                    headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/imu')

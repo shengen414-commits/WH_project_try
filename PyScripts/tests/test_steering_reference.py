@@ -45,6 +45,17 @@ class SteeringReferenceTests(unittest.TestCase):
         for pulse in [1129,1851,1870,2500,float('nan'),False,'1500']:
             with self.assertRaises(ValueError): reference.pulse_to_angle_deg(pulse)
 
+    def test_near_center_response_is_separate_from_measured_angles(self):
+        data = load_reference().snapshot()
+        response = data['near_center_response']
+        self.assertEqual(response['step_us'], 5)
+        left, right = response['sweeps']
+        self.assertEqual((left['side'], left['visible_wheel_motion_us']), ('left', 1525))
+        self.assertEqual((right['side'], right['visible_wheel_motion_us']), ('right', 1460))
+        observed = {point['pulse_us'] for sweep in response['sweeps'] for point in sweep['observations']}
+        self.assertEqual(observed, {1445, 1460, 1480, 1505, 1510, 1515, 1520, 1525})
+        self.assertTrue(observed.isdisjoint(point['pulse_us'] for point in data['points']))
+
     def test_duplicate_saturated_angle_wrong_direction_or_changed_neutral_is_rejected(self):
         for mutation in ('plateau','wrong_direction','center','missing_zero','endpoint'):
             data=load_reference().snapshot()

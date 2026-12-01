@@ -241,6 +241,23 @@
                             <div id="manual-steering-status" class="sync-hint" role="status" aria-live="polite">先归中油门，再进入手动测试。</div>
                             <section class="manual-calibration">
                                 <h4>左右端点与前轮转角标定</h4>
+                                {% if steering_reference and steering_reference.near_center_response %}
+                                {% set response = steering_reference.near_center_response %}
+                                <details class="manual-probe-range" id="near-center-response">
+                                    <summary>中位附近实测{% for sweep in response.sweeps %} · {{ '左' if sweep.side == 'left' else '右' }} {{ sweep.visible_wheel_motion_us }} μs{% endfor %}</summary>
+                                    <p class="sync-hint">从 {{ steering_reference.center_us }} μs 起向两侧分别按 {{ response.step_us }} μs 步进。记录舵机臂和前轮的可见变化，实测角度和回程数据待补。</p>
+                                    <div class="manual-calibration-table">
+                                        <table>
+                                            <thead><tr><th scope="col">方向</th><th scope="col">PWM / μs</th><th scope="col">相对中位 / μs</th><th scope="col">舵机臂</th><th scope="col">前轮</th></tr></thead>
+                                            <tbody>
+                                                {% for sweep in response.sweeps %}{% for point in sweep.observations %}
+                                                <tr><td>{{ '左' if sweep.side == 'left' else '右' }}</td><td>{{ point.pulse_us }}</td><td>{{ '%+d' | format(point.pulse_us - steering_reference.center_us) }}</td><td>{{ point.servo_arm }}</td><td>{{ point.front_wheel }}</td></tr>
+                                                {% endfor %}{% endfor %}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </details>
+                                {% endif %}
                                 <p class="sync-hint">固定中位1500μs，先确认车轮直行后记录0°；向两侧逐步调整，停稳后记录。用量角工具测同一前轮，左转为正、右转为负。端点记录可以不填角度；按下记录不会移动舵机，也不会修改自动控制行程。</p>
                                 <div class="manual-steering-input-row"><label for="manual-wheel-angle">实测前轮角度</label><input id="manual-wheel-angle" type="number" min="-45" max="45" step="0.1" placeholder="可留空" inputmode="decimal"><span>°</span></div>
                                 <div class="sync-buttons">
