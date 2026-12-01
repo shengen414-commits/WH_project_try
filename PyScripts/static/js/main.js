@@ -77,19 +77,19 @@ const commonOptions = {
 const posChart = new Chart(document.getElementById('posChart').getContext('2d'), {
     type: 'line',
     data: { labels: [], datasets: [{ label: 'Revolutions', data: [], borderColor: '#00aaff', borderWidth: 2, pointRadius: 0, tension: 0.1 }] },
-    options: { ...commonOptions, plugins: { title: { display: true, text: 'Position (Revolutions)', color: '#00aaff' } } }
+    options: { ...commonOptions, plugins: { ...commonOptions.plugins, title: { display: true, text: '累计圈数', color: '#00aaff' } } }
 });
 
 const speedChart = new Chart(document.getElementById('speedChart').getContext('2d'), {
     type: 'line',
     data: { labels: [], datasets: [{ label:'RPM', data: [], borderColor: '#ff8800', borderWidth: 2, pointRadius: 0, tension: 0.1 }] },
-    options: { ...commonOptions, plugins: { title: { display: true, text: 'Speed (RPM)', color: '#ff8800' } } }
+    options: { ...commonOptions, plugins: { ...commonOptions.plugins, title: { display: true, text: '转速 (RPM)', color: '#ff8800' } } }
 });
 
 const kmhChart = new Chart(document.getElementById('kmhChart').getContext('2d'), {
     type: 'line',
     data: { labels: [], datasets: [{ label:'km/h', data: [], borderColor: '#00ff88', borderWidth: 2, pointRadius: 0, tension: 0.1 }] },
-    options: { ...commonOptions, plugins: { title: { display: true, text: 'Vehicle Speed (km/h)', color: '#00ff88' } } }
+    options: { ...commonOptions, plugins: { ...commonOptions.plugins, title: { display: true, text: '车速 (km/h)', color: '#00ff88' } } }
 });
 
 const chartVisibilityStorageKey = 'whDashboardChartVisibility';

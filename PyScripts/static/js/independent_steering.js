@@ -95,13 +95,16 @@
         el('independent-status').textContent=`转向：${data.source==='imu'?'IMU航向保持':data.source==='camera'?'相机中线':fusionActive?'联合低速测试':'未选择'} · ${labels[data.phase]||data.phase||'等待'} | 固件PWM ${firmware.pwm||'—'} μs | ${detail||''}`;
         el('independent-observation').textContent=observation?(data.phase==='running'?'最新观测：':data.source==='camera'&&camera.enabled?'检测预览（未控制）：':'历史观测（未控制）：')+(observation.source==='imu'?
             `相对航向 ${formats(observation.relative_heading_deg)}° | 左转正角速度 ${formats(observation.yaw_rate_deg_s)}°/s | 横向位置未知`:
-            `画面偏差 ${formats(observation.image_offset_norm,3)} | 图像方向 ${formats(observation.image_heading_deg)}° | 置信度 ${formats(observation.confidence)}`)+` | 数据年龄 ${formats(age,0)} ms`:'观测：等待新鲜数据';
+            `近端偏差 ${formats(observation.image_near_offset_norm,3)} | 前视偏差 ${formats(observation.image_offset_norm,3)} | 图像方向 ${formats(observation.image_heading_deg)}° | 置信度 ${formats(observation.confidence)}`)+` | 数据年龄 ${formats(age,0)} ms`:'观测：等待新鲜数据';
         el('independent-command').textContent=data.camera_recovery?.active?'当前发送归中目标1500 μs；1秒内恢复有效中线可继续转向':proposal?`独立候选修正 ${formats(proposal.correction,3)}（左正右负${data.phase==='running'?'':'；已暂停，不发送'}） | 单一输出通道 | ${data.fresh?'固件状态新鲜':'固件状态过期'}`:'候选输出：等待观测与固件确认';
         const calculation=el('independent-camera-output');
-        if(data.source==='camera'&&proposal?.limited_us!=null&&cameraSettings){
+        if(data.source==='camera'&&data.camera_recovery?.active){
+            calculation.textContent='正在等待新鲜且有效的中线，当前目标 PWM 为 1500 μs。';
+        }else if(data.source==='camera'&&proposal?.limited_us!=null&&cameraSettings){
             const target=Math.round(Math.max(cameraSettings.low_us,Math.min(cameraSettings.high_us,1500+cameraSettings.direction*proposal.limited_us)));
             const opposing=proposal.lateral_us*proposal.heading_us<0;
-            calculation.textContent=`${data.phase==='running'?'相机控制计算':'上次相机控制计算（已停用）'}：横向项 ${formats(proposal.lateral_us,1)} μs ＋ 方向项 ${formats(proposal.heading_us,1)} μs ＝ ${formats(proposal.requested_us,1)} μs | 幅度限幅后 ${formats(proposal.limited_us,1)} μs | 计算目标PWM ${target} μs（未计变化速度）${opposing?' | 两项方向相反，会互相抵消':''}`;
+            const directionNote=proposal.heading_limited?' | 近端仍偏在同一侧，方向项已限幅':opposing?' | 横向与方向项相抵':'';
+            calculation.textContent=`${data.phase==='running'?'相机控制计算':'上次相机控制计算（已停用）'}：控制偏差 ${formats(proposal.image_control_offset_norm,3)} | 横向项 ${formats(proposal.lateral_us,1)} μs ＋ 方向项 ${formats(proposal.heading_us,1)} μs ＝ ${formats(proposal.requested_us,1)} μs | 幅度限幅后 ${formats(proposal.limited_us,1)} μs | 计算目标PWM ${target} μs（未计变化速度）${directionNote}`;
         }else calculation.textContent=data.camera?.enabled&&data.phase!=='running'?'检测预览正在运行；绿色中线不代表转向已启用。请查看上方独立转向状态。':'';
         if(waitingExit && data.phase==='off'){waitingExit=false;el('independent-message').textContent=data.message||'已确认独立转向关闭';}
         else if(waitingExit && data.request?.status==='timeout')el('independent-message').textContent=data.message;

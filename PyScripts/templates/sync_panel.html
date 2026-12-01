@@ -1,11 +1,13 @@
-<section class="sync-panel">
-    <header class="sync-heading">
-        <h2>车速＋扫描阀同步记录</h2>
-        <div class="sync-indicators" aria-live="polite">
-            <span><i id="sync-connection-light" class="sync-light" data-state="off"></i><span id="sync-connection-text">未连接</span></span>
-            <span><i id="sync-data-light" class="sync-light" data-state="off"></i><span id="sync-data-text">UDP 待机</span></span>
-        </div>
-    </header>
+<details class="sync-panel" id="scan-recording-panel">
+    <summary class="sync-summary">
+        <span class="sync-heading">
+            <span class="sync-title">车速＋扫描阀同步记录</span>
+            <span class="sync-indicators" aria-live="polite">
+                <span><i id="sync-connection-light" class="sync-light" data-state="off"></i><span id="sync-connection-text">未连接</span></span>
+                <span><i id="sync-data-light" class="sync-light" data-state="off"></i><span id="sync-data-text">UDP 待机</span></span>
+            </span>
+        </span>
+    </summary>
     <div class="sync-fields">
         <label>扫描阀 IP<input id="sync-device-ip" value="191.30.90.102"></label>
         <button data-sync-config onclick="syncDevice('connect')">连接</button>
@@ -106,4 +108,4 @@
         <div class="sync-buttons"><button data-sync-config onclick="syncDevice('calz')">执行 CALZ 校零</button></div>
         <pre id="sync-events">暂无设备事件</pre>
     </details>
-</section>
+</details>

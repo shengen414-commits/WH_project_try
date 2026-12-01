@@ -98,7 +98,7 @@ class IndependentSteeringTests(unittest.TestCase):
     def test_real_camera_detector_controls_only_from_fresh_detected_tape(self):
         import cv2
         import numpy as np
-        from PyScripts.camera_line_detector import BlackTapeDetector
+        from PyScripts.camera_line_detector import BlackTapeDetector,render_overlay
         image=np.full((240,320),210,dtype=np.uint8)
         cv2.rectangle(image,(210,0),(224,239),20,-1)
         BlackTapeDetector().detect(image)
@@ -107,7 +107,11 @@ class IndependentSteeringTests(unittest.TestCase):
             self.now+=.001
             return (1,self.now,image)
         self.service.camera=fresh_frame
-        self.arm('camera');self.service.camera_step();self.service.step()
+        self.arm('camera')
+        with patch('PyScripts.camera_line_detector.render_overlay',wraps=render_overlay) as overlay:
+            self.service.camera_step()
+        self.service.step()
+        self.assertEqual(overlay.call_args.kwargs['control_label'],'STEER gate=OK')
         self.assertIsNotNone(self.service.proposal)
         self.assertLess(self.service.proposal.correction,0)
         self.assertIsNotNone(self.service.jpeg)
@@ -209,7 +213,7 @@ class IndependentSteeringTests(unittest.TestCase):
         self.assertEqual((restored.settings['imu']['kp'],restored.settings['imu']['direction']),(7.,-1))
         self.assertEqual(restored.settings['camera'],{**old['camera'],'max_us':370,'low_us':1130,'high_us':1850})
         restored.configure('imu',restored.settings['imu'])
-        self.assertEqual(json.loads(self.service.path.read_text())['schema'],4)
+        self.assertEqual(json.loads(self.service.path.read_text())['schema'],5)
         restored.settings['imu']['max_us']=200
         restored.configure('imu',restored.settings['imu'])
         again=IndependentSteering(self.service.path,self.packets.append,lambda:None,autostart=False)
@@ -251,6 +255,57 @@ class IndependentSteeringTests(unittest.TestCase):
         p=standalone_proposal(o,{**DEFAULTS['camera'],'kp':200.,'kd':100.},10.)
         self.assertEqual(p.limited_us,-370.)
         self.assertEqual(p.correction,-1.)
+
+    def test_camera_migrates_default_geometry_and_keeps_custom_values(self):
+        profiles=copy.deepcopy(DEFAULTS)
+        profiles['camera'].update(roi_top=.35,lookahead=.4,kp=370)
+        for schema,top,lookahead,expected in (
+            (4,.35,.4,(.25,.28)), (4,.32,.4,(.32,.4)), (5,.35,.4,(.35,.4)),
+        ):
+            with self.subTest(schema=schema,top=top):
+                profiles['camera'].update(roi_top=top,lookahead=lookahead)
+                self.service.path.write_text(json.dumps({'schema':schema,'profiles':profiles}),encoding='utf-8')
+                restored=IndependentSteering(self.service.path,self.packets.append,lambda:None,autostart=False)
+                camera=restored.settings['camera']
+                self.assertEqual((camera['roi_top'],camera['lookahead']),expected)
+                self.assertEqual(camera['kp'],370)
+                self.assertEqual(restored.settings['fusion']['roi_top'],top)
+                restored.configure('camera',{**camera,'roi_top':.3})
+                saved=IndependentSteering(self.service.path,self.packets.append,lambda:None,autostart=False)
+                self.assertEqual(saved.settings['fusion']['roi_top'],top)
+
+    def test_camera_parallel_offset_keeps_lateral_correction_in_both_directions(self):
+        settings={**DEFAULTS['camera'],'kp':200.,'kd':20.}
+        for side in (-1,1):
+            result={'valid':True,'confidence':.9,'near_error_norm':side*.421,
+                    'lookahead_error_norm':side*.264,'image_angle_deg':-side*13.}
+            observation=camera_observation(result,1,10.)
+            p=standalone_proposal(observation,settings,10.)
+            self.assertAlmostEqual(p.image_control_offset_norm,side*(.8*.264+.2*.421))
+            self.assertAlmostEqual(p.requested_us,p.lateral_us/2)
+            self.assertTrue(p.heading_limited)
+            self.assertLess(side*p.requested_us,-20.)
+        # A line passing across the target still permits the heading correction.
+        crossing=camera_observation(
+            {**result,'near_error_norm':.18,'lookahead_error_norm':-.10,'image_angle_deg':10.},2,10.)
+        p=standalone_proposal(crossing,settings,10.)
+        self.assertFalse(p.heading_limited)
+        self.assertEqual(p.heading_us,-200.)
+
+    def test_camera_geometry_moves_roi_and_control_point_farther(self):
+        import cv2
+        import numpy as np
+        from PyScripts.camera_line_detector import BlackTapeDetector,DetectorConfig
+        image=np.full((240,320),210,dtype=np.uint8)
+        cv2.line(image,(174,0),(225,239),12,13)
+        old=BlackTapeDetector(DetectorConfig(roi_top=.35,lookahead=.4)).detect(image)[0]
+        new=BlackTapeDetector(DetectorConfig(roi_top=DEFAULTS['camera']['roi_top'],
+                                           lookahead=DEFAULTS['camera']['lookahead'])).detect(image)[0]
+        self.assertTrue(old['valid'])
+        self.assertTrue(new['valid'])
+        self.assertLess(new['roi'][1],old['roi'][1])
+        self.assertLess(new['lookahead_xy'][1],old['lookahead_xy'][1]-20)
+        self.assertAlmostEqual(new['near_xy'][1],old['near_xy'][1],delta=4)
 
     def test_low_confidence_keeps_preview_but_stops_control_and_preview_has_bounded_age(self):
         sid=self.arm('camera')

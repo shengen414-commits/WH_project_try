@@ -5,21 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>双路高速感知终端</title>
     <script src="{{ url_for('static', filename='vendor/chartjs/chart.umd.js') }}?v=4.4.8"></script>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='steering-range-2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='drive-console-1') }}">
 </head>
 <body>
     <div class="top-bar">
-        <h1>🚗 CAR</h1>
+        <h1>小车控制台</h1>
         <div class="toggle-container">
-            <span>左相机 · 中线检测</span>
-            <label class="switch">
-                <input type="checkbox" id="cam-toggle-left" onchange="toggleCamera('left')" checked>
-                <span class="slider"></span>
+            <label class="camera-toggle">左相机 · 中线检测
+                <span class="switch">
+                    <input type="checkbox" id="cam-toggle-left" onchange="toggleCamera('left')" checked>
+                    <span class="slider"></span>
+                </span>
             </label>
-            <span>右相机 · 实验录像</span>
-            <label class="switch">
-                <input type="checkbox" id="cam-toggle-right" onchange="toggleCamera('right')">
-                <span class="slider"></span>
+            <label class="camera-toggle">右相机 · 实验录像
+                <span class="switch">
+                    <input type="checkbox" id="cam-toggle-right" onchange="toggleCamera('right')">
+                    <span class="slider"></span>
+                </span>
             </label>
         </div>
     </div>
@@ -27,36 +29,36 @@
     <div class="dashboard">
         <div class="dash-metrics">
             <div class="metric-box">
-                <div class="metric-label">累计圈数 (Revolutions)</div>
+                <div class="metric-label">累计圈数</div>
                 <div class="metric-value val-pos" id="sensor-pos">0.00</div>
             </div>
             <div class="metric-box">
-                <div class="metric-label">瞬时转速 (RPM)</div>
+                <div class="metric-label">转速 (RPM)</div>
                 <div class="metric-value val-spd" id="sensor-speed">0.0</div>
             </div>
             <div class="metric-box">
-                <div class="metric-label">瞬时时速 (km/h)</div>
+                <div class="metric-label">车速 (km/h)</div>
                 <div class="metric-value val-kmh" id="sensor-kmh">0.00</div>
                 <div class="metric-subvalue">MAX <span id="sensor-max-kmh">0.00</span> km/h</div>
             </div>
         </div>
         <div class="chart-toggle-panel">
             <label class="chart-toggle">
-                <span class="toggle-name val-pos">Revolutions</span>
+                <span class="val-pos">圈数</span>
                 <span class="switch">
                     <input type="checkbox" class="chart-toggle-input" data-chart-target="pos" checked>
                     <span class="slider"></span>
                 </span>
             </label>
             <label class="chart-toggle">
-                <span class="toggle-name val-spd">RPM</span>
+                <span class="val-spd">转速</span>
                 <span class="switch">
                     <input type="checkbox" class="chart-toggle-input" data-chart-target="rpm" checked>
                     <span class="slider"></span>
                 </span>
             </label>
             <label class="chart-toggle">
-                <span class="toggle-name val-kmh">km/h</span>
+                <span class="val-kmh">车速</span>
                 <span class="switch">
                     <input type="checkbox" class="chart-toggle-input" data-chart-target="kmh" checked>
                     <span class="slider"></span>
@@ -69,6 +71,206 @@
             <div class="chart-box" data-chart-box="kmh"><canvas id="kmhChart"></canvas></div>
         </div>
     </div>
+
+    <section class="control-panel" id="drive-console" aria-labelledby="drive-title">
+        <h2 id="drive-title">线控底盘驱动台</h2>
+        <div id="rc-warning" role="status" style="display: none">物理遥控器已接管，网页油门锁定。</div>
+        <div class="drive-columns">
+            <section class="drive-pwm" aria-labelledby="drive-pwm-title">
+                <h3 id="drive-pwm-title">PWM 控制</h3>
+                <dl class="drive-readings">
+                    <div><dt>PWM 指令</dt><dd><span id="throttle-val" class="throttle-display">1500</span> μs</dd></div>
+                    <div><dt>电调实际输出</dt><dd><span id="esc-pwm-actual">—</span> μs</dd></div>
+                </dl>
+                <div class="drive-pwm-inputs">
+                    <div class="joystick-wrapper">
+                        <span class="throttle-label">前进</span>
+                        <div class="joystick-track" id="joy-track">
+                            <div class="joystick-center-line"></div>
+                            <div class="joystick-knob" id="joy-knob"></div>
+                        </div>
+                        <span class="throttle-label">倒退</span>
+                    </div>
+                    <div class="drive-throttle-settings">
+                        <label class="slider-wrapper">定速巡航
+                            <input type="range" id="throttle-slider" min="1000" max="2000" value="1500" step="10">
+                        </label>
+                        <div class="numeric-throttle-wrapper">
+                            <label for="throttle-input">PWM 数值</label>
+                            <input type="number" id="throttle-input" min="1000" max="2000" step="1" placeholder="1500" inputmode="numeric">
+                            <span>μs</span>
+                        </div>
+                        <div class="drive-toggles">
+                            <label title="开启后持续输出填入的 PWM，关闭后恢复中位">
+                                <span class="switch"><input type="checkbox" id="numeric-output-toggle" onchange="toggleNumericThrottleOutput()"><span class="slider"></span></span>数值输出
+                            </label>
+                            <label title="数值输出起步时短暂提高 PWM">
+                                <span class="switch"><input type="checkbox" id="numeric-boost-toggle" onchange="toggleNumericBoost()"><span class="slider"></span></span>启动增速
+                            </label>
+                        </div>
+                        <div class="drive-actions">
+                            <button class="btn-neutral" onclick="setThrottle(1500)">归中 1500</button>
+                            <button class="btn-estop" onclick="triggerEStop()">紧急刹车</button>
+                        </div>
+                        <p class="sync-hint">低于 1450 μs 时手动倒车并退出巡线，回到 1500 μs 停车。</p>
+                    </div>
+                </div>
+            </section>
+
+            <section class="independent-steering-panel" aria-labelledby="drive-steering-title">
+                <h3 id="drive-steering-title">独立转向与联合控制</h3>
+                <div class="drive-steering-live">
+                    <div class="drive-mode-controls">
+                        <div class="sync-buttons">
+                            <button id="line-steering-on" onclick="requestLineSteering(true)">开启巡线转向</button>
+                            <button id="line-steering-off" onclick="requestLineSteering(false)">关闭巡线并归中</button>
+                        </div>
+                        <div id="line-steering-status" class="sync-hint" role="status">巡线转向：等待固件状态</div>
+                        <div id="line-steering-message" class="sync-hint" role="status"></div>
+                        <div class="sync-buttons">
+                            <button id="independent-imu-on" onclick="startIndependentSteering('imu')">开启 IMU 航向保持</button>
+                            <button id="independent-camera-on" onclick="startIndependentSteering('camera')">开启相机中线转向</button>
+                            <button id="fusion-on" onclick="startFusionSteering()">开启联合低速测试</button>
+                            <button id="independent-off" onclick="stopIndependentSteering()">关闭转向并归中</button>
+                        </div>
+                        <div class="sync-buttons drive-speed-target">
+                            <label>联合目标车速 <input id="fusion-speed" type="number" min="0" max="0.8" step="0.01" value="0" disabled> m/s</label>
+                            <button id="fusion-speed-apply" onclick="applyFusionSpeed()" disabled>应用目标车速</button>
+                        </div>
+                        <div id="fusion-status" class="sync-hint" role="status"></div>
+                        <div id="fusion-timing" class="sync-hint"></div>
+                        <div id="independent-status" class="sync-hint" role="status">独立转向：等待后台状态</div>
+                        <div id="independent-imu-calibration" class="sync-hint" role="status"></div>
+                        <div id="independent-observation" class="sync-hint">观测：—</div>
+                        <div id="independent-camera-output" class="sync-hint" role="status"></div>
+                        <div id="independent-command" class="sync-hint">候选输出：—</div>
+                        <div id="independent-message" class="sync-hint" role="status"></div>
+                    </div>
+                    <div class="drive-camera">
+                        <label><input id="independent-camera-toggle" type="checkbox"> 开启相机检测预览</label>
+                        <img id="independent-camera-preview" alt="左相机中线检测实时预览" hidden>
+                        <p id="independent-camera-status" class="sync-hint" role="status">等待开启相机检测预览</p>
+                    </div>
+                </div>
+                <div class="drive-settings">
+                    <details class="manual-probe-range"><summary>IMU 独立参数 · X前 / Y右 / Z下</summary>
+                        <p class="sync-hint">开启时静止约2～3秒完成零偏标定，当前位置朝向为目标0°。IMU只能保持相对航向，不能单独判断横向离线；偏航会随时间漂移。重新开启会重置目标方向。</p>
+                        <p id="independent-imu-travel" class="sync-hint">IMU行程：右1130 μs，中位1500 μs，左1850 μs。最大行程与航向增益分别调整。</p>
+                        <form id="independent-imu-form" class="independent-settings">
+                            <label>航向增益 μs/°<input name="kp" type="number" min="0" max="50" step=".1" value="4" required></label>
+                            <label>角速度阻尼 μs/(°/s)<input name="kd" type="number" min="0" max="10" step=".1" value=".5" required></label>
+                            <label>航向死区 °<input name="deadband" type="number" min="0" max="10" step=".1" value="1" required></label>
+                            <label>最大修正 μs<input name="max_us" type="number" min="10" max="400" step="1" value="370" required></label>
+                            <label>变化速度 μs/s<input name="slew_us_s" type="number" min="50" max="1200" step="1" value="400" required></label>
+                            <label>PWM左右方向<select name="direction"><option value="1">+1：PWM增大为左转</option><option value="-1">−1：PWM减小为左转</option></select></label>
+                            <label>右侧PWM下限 μs<input name="low_us" type="number" min="1100" max="1499" step="1" value="1130" required></label>
+                            <label>左侧PWM上限 μs<input name="high_us" type="number" min="1501" max="1900" step="1" value="1850" required></label>
+                            <button type="submit">保存 IMU 独立参数</button>
+                        </form>
+                    </details>
+                    <details class="manual-probe-range" id="camera-settings-panel"><summary>相机独立参数</summary>
+                        <p class="sync-hint">粉圈是前视点，绿圈是近端点。控制偏差取前视偏差的 80% 和近端偏差的 20%。图像标签 STEER 表示该帧已用于发送转向目标，PREVIEW 表示预览。</p>
+                        <p class="sync-hint">先核对安装朝向与画面中心。有效观测期限为 500 ms，连续无效满 1 秒会归中停动力并锁定，需关闭后重新开启。串口失联仍由固件 250 ms 保护。</p>
+                        <p id="independent-camera-travel" class="sync-hint">相机转向行程：右1130 μs，中位1500 μs，左1850 μs。</p>
+                        <form id="independent-camera-form" class="independent-settings">
+                            <label>横向增益 μs/归一化偏差<input name="kp" type="number" min="0" max="1000" step="1" value="200" required></label>
+                            <label>图像方向增益 μs/°<input name="kd" type="number" min="0" max="100" step=".1" value=".5" required></label>
+                            <label>偏差死区<input name="deadband" type="number" min="0" max=".3" step=".01" value=".03" required></label>
+                            <label>最大修正 μs<input name="max_us" type="number" min="10" max="400" step="1" value="370" required></label>
+                            <label>变化速度 μs/s<input name="slew_us_s" type="number" min="50" max="1200" step="1" value="400" required></label>
+                            <label>PWM左右方向<select name="direction"><option value="1">+1：PWM增大为左转</option><option value="-1">−1：PWM减小为左转</option></select></label>
+                            <label>最低置信度<input name="confidence_min" type="number" min=".3" max=".99" step=".01" value=".65" required></label>
+                            <label>目标画面中心比例<input name="target_x" type="number" min=".1" max=".9" step=".01" value=".5" required></label>
+                            <label>ROI 上边界比例（越小越靠上）<input name="roi_top" type="number" min=".1" max=".6" step=".01" value=".25" required></label>
+                            <label>前视位置比例（越小取点越远）<input name="lookahead" type="number" min=".1" max=".8" step=".01" value=".28" required></label>
+                            <label>阈值方法<select name="threshold_mode"><option value="otsu">Otsu自动</option><option value="fixed">固定阈值</option><option value="adaptive">自适应</option></select></label>
+                            <label>最大胶带宽度（画面比例）<input name="max_width" type="number" min=".03" max=".35" step=".01" value=".32" required></label>
+                            <label>固定阈值<input name="threshold" type="number" min="0" max="255" step="1" value="80" required></label>
+                            <label>右侧PWM下限 μs<input name="low_us" type="number" min="1100" max="1499" step="1" value="1130" required></label>
+                            <label>左侧PWM上限 μs<input name="high_us" type="number" min="1501" max="1900" step="1" value="1850" required></label>
+                            <button type="submit">保存相机独立参数</button>
+                        </form>
+                        <p id="independent-camera-transport" class="sync-hint" role="status"></p>
+                    </details>
+                    <details class="manual-steering-panel"><summary>巡线比例响应参数与八路探头</summary>
+                        <p>先退出联合观察与手动测试。点击“开启巡线转向”会先应用当前表单参数，固件确认后才开启比例模式；也可单独应用参数。允许0～3个连续探头命中；0个时归中等待，CH4和CH5同时亮起为正中，单独CH4偏左、CH5偏右。</p>
+                        <div id="line-live-probes" style="display:flex;gap:6px;flex-wrap:wrap"></div><p id="line-live-quality" role="status">等待巡线数据</p>
+                        <form id="line-response-form">
+                            <label>胶带偏左最大偏转（μs）<input name="left_us" type="number" min="0" max="500" step="1" value="400" required></label>
+                            <label>胶带偏右最大偏转（μs）<input name="right_us" type="number" min="0" max="500" step="1" value="400" required></label>
+                            <label>居中区（归一化）<input name="deadband" type="number" min="0" max="0.3" step="0.001" value="0.10" required></label>
+                            <label>变化速度（μs/s）<input name="slew_us_s" type="number" min="50" max="1200" value="600" required></label>
+                            <label>PWM方向<select name="direction"><option value="1">+1：胶带在左时增加PWM</option><option value="-1">−1：翻转左右响应</option></select></label>
+                            <button type="submit">应用比例参数（不启动）</button>
+                        </form><p id="line-response-status" role="status">默认左右各400μs，可设0～500μs；实际输出受标定行程限制，设置尚未确认。</p>
+                        <a href="/vehicle-lab">三路传感器独立调试开关 →</a>
+                    </details>
+                    <details id="manual-steering-panel" class="manual-steering-panel">
+                        <summary>手动舵机调试 <span id="manual-steering-badge">未进入</span></summary>
+                        <div class="manual-steering-content">
+                            <p class="sync-hint">静止测试使用。进入后关闭自动巡线、锁定动力中位并暂停编码器上报；收起面板时归中退出。</p>
+                            <div class="sync-buttons">
+                                <button id="manual-steering-start" onclick="manualSteeringAction('start')">进入手动测试</button>
+                                <button id="manual-steering-stop" onclick="manualSteeringAction('stop')" disabled>归中并退出</button>
+                            </div>
+                            <div class="manual-steering-reading">固件输出 <strong id="manual-steering-current">—</strong> μs <span id="manual-steering-range">范围 1100～1900 μs</span></div>
+                            <label class="manual-steering-slider-label" for="manual-steering-slider">目标脉宽</label>
+                            <input id="manual-steering-slider" type="range" min="1100" max="1900" step="5" value="1500" data-manual-adjust disabled>
+                            <div class="manual-steering-values"><span id="manual-steering-low">1100</span><span id="manual-steering-mid">中位 1500</span><span id="manual-steering-high">1900</span></div>
+                            <div class="manual-steering-input-row">
+                                <label for="manual-steering-input">目标</label>
+                                <input id="manual-steering-input" type="number" min="1100" max="1900" step="1" value="1500" inputmode="numeric" data-manual-adjust disabled>
+                                <span>μs</span><button id="manual-steering-apply" onclick="applyManualSteering()" data-manual-adjust disabled>应用</button>
+                            </div>
+                            <div class="sync-buttons manual-steering-steps">
+                                <button id="manual-step-minus-50" onclick="stepManualSteering(-50)" data-manual-delta="-50" data-manual-adjust disabled>−50 μs</button>
+                                <button id="manual-step-minus-10" onclick="stepManualSteering(-10)" data-manual-delta="-10" data-manual-adjust disabled>−10 μs</button>
+                                <button id="manual-steering-minus" data-manual-delta="-5" onclick="stepManualSteering(-5)" data-manual-adjust disabled>−5 μs</button>
+                                <button data-manual-delta="-1" onclick="stepManualSteering(-1)" data-manual-adjust disabled>−1 μs</button>
+                                <button id="manual-steering-center" onclick="manualSteeringAction('center')" data-manual-adjust disabled>舵机回中</button>
+                                <button data-manual-delta="1" onclick="stepManualSteering(1)" data-manual-adjust disabled>＋1 μs</button>
+                                <button id="manual-steering-plus" data-manual-delta="5" onclick="stepManualSteering(5)" data-manual-adjust disabled>＋5 μs</button>
+                                <button id="manual-step-plus-10" onclick="stepManualSteering(10)" data-manual-delta="10" data-manual-adjust disabled>＋10 μs</button>
+                                <button id="manual-step-plus-50" onclick="stepManualSteering(50)" data-manual-delta="50" data-manual-adjust disabled>＋50 μs</button>
+                            </div>
+                            <div class="manual-probe-range">
+                                <p class="sync-hint">固定下限 1100 μs · 中位 1500 μs · 上限 1900 μs</p>
+                                <small class="sync-hint" id="manual-probe-hint">手动调试范围固定为1100～1900 μs。</small>
+                            </div>
+                            <div id="manual-steering-calibration-hint" class="sync-hint">中位固定1500 μs。若此时车轮不直，请调整舵盘或连杆安装。</div>
+                            <div id="manual-steering-status" class="sync-hint" role="status" aria-live="polite">先归中油门，再进入手动测试。</div>
+                            <section class="manual-calibration">
+                                <h4>左右端点与前轮转角标定</h4>
+                                <p class="sync-hint">固定中位1500μs，先确认车轮直行后记录0°；向两侧逐步调整，停稳后记录。用量角工具测同一前轮，左转为正、右转为负。端点记录可以不填角度；按下记录不会移动舵机，也不会修改自动控制行程。</p>
+                                <div class="manual-steering-input-row"><label for="manual-wheel-angle">实测前轮角度</label><input id="manual-wheel-angle" type="number" min="-45" max="45" step="0.1" placeholder="可留空" inputmode="decimal"><span>°</span></div>
+                                <div class="sync-buttons">
+                                    <button id="manual-record-point" onclick="recordManualCalibration('point')" data-calibration-save disabled>记录当前 PWM＋角度</button>
+                                    <button id="manual-record-left" onclick="recordManualCalibration('left')" data-calibration-save disabled>记录为最左端点</button>
+                                    <button id="manual-record-right" onclick="recordManualCalibration('right')" data-calibration-save disabled>记录为最右端点</button>
+                                </div>
+                                <p class="sync-hint">最左：<strong id="manual-left-endpoint">未记录</strong>　最右：<strong id="manual-right-endpoint">未记录</strong></p>
+                                <p class="sync-hint">当前估计前轮角度：<strong id="manual-estimated-angle">—</strong> <span id="manual-angle-hint">需要至少左、直行、右三个实测点</span></p>
+                                <canvas id="manual-calibration-chart" height="200" aria-label="PWM与人工测量前轮角度对应图"></canvas>
+                                <div class="manual-calibration-table"><table><thead><tr><th>PWM / μs</th><th>人工角度 / °</th><th>标记</th><th>操作</th></tr></thead><tbody id="manual-calibration-points"></tbody></table></div>
+                                <div class="manual-steering-input-row"><label for="manual-preview-angle">查询角度</label><input id="manual-preview-angle" type="number" min="-45" max="45" step="0.1" placeholder="例如10"><span>°</span><button onclick="previewManualAngle()">计算对应 PWM</button></div>
+                                <p id="manual-angle-preview" class="sync-hint">仅在实测区间内插值，查询不会发送舵机命令。</p>
+                                <a href="/steering/manual/calibration/export">下载标定 CSV</a>
+                                <p id="manual-calibration-message" class="sync-hint" role="status"></p>
+                                <small class="sync-hint">记录保存在香橙派 Vehicle_Calibration/profile.json，与状态测试台共用；更改舵盘或连杆安装后需重新记录。估计角度是插值值，不是角度反馈。</small>
+                            </section>
+                            <small class="sync-hint">先用小步调整确认实际左右方向。显示值为固件脉宽指令，并非实测车轮角度。</small>
+                        </div>
+                    </details>
+                    <details class="manual-steering-panel"><summary>状态估计与执行器标定</summary>
+                        <div class="drive-help-links">
+                            <a href="/vehicle-lab">打开标定与状态测试台 →</a>
+                            <a href="/imu">MPU6050 三维姿态测试 →</a>
+                        </div>
+                    </details>
+                </div>
+            </section>
+        </div>
+    </section>
 
     <div class="container" id="video-container">
         <div class="camera-box single-mode" id="box-left">
@@ -116,206 +318,14 @@
         <small>先开启右相机。默认目标 200fps，实际保存帧率取决于相机、编码和磁盘速度。缓存上限 1GiB，容量不足时历史会缩短。回放保存视频及逐帧时间索引；车速和扫描阀需提前开启各自记录。</small>
     </section>
 
-    <div class="operation-columns">
-        {% include 'sync_panel.html' %}
-    <div class="control-panel">
-        <h2 style="margin:0; color:#00aaff;">🎮 线控底盘驱动台 (Drive-by-Wire)</h2>
-        <div id="rc-warning" style="display: none; background: #cc0000; color: #fff; padding: 10px; border-radius: 8px; font-weight: bold; margin-bottom: 15px; text-align: center; font-size: 1.1em; animation: flash 1.5s infinite;">
-            ⚠️ 物理遥控器强制接管中！网页控制已锁定
-        </div>
-
-        <div class="joystick-wrapper">
-            <div class="throttle-label">前进<br>(Forward)</div>
-            <div class="joystick-track" id="joy-track">
-                <div class="joystick-center-line"></div>
-                <div class="joystick-knob" id="joy-knob"></div>
-            </div>
-            <div class="throttle-label">倒退<br>(Reverse)</div>
-        </div>
-
-        <div class="slider-wrapper">
-            <span style="color:#888; font-weight:bold; font-size: 1.1em;">定速巡航: </span>
-            <input type="range" id="throttle-slider" min="1000" max="2000" value="1500" step="10">
-        </div>
-
-        <div class="numeric-throttle-wrapper">
-            <label for="throttle-input" class="numeric-throttle-label">PWM 数值</label>
-            <input type="number" id="throttle-input" min="1000" max="2000" step="1" placeholder="1500" inputmode="numeric">
-            <span class="numeric-throttle-unit">us</span>
-            <label class="switch numeric-output-switch" title="打开后按输入框数值持续输出，关闭后恢复中位">
-                <input type="checkbox" id="numeric-output-toggle" onchange="toggleNumericThrottleOutput()">
-                <span class="slider"></span>
-            </label>
-            <span class="numeric-output-label">输出</span>
-            <label class="switch numeric-boost-switch" title="仅填数输出：启动时短暂提高PWM，随后回到设定值">
-                <input type="checkbox" id="numeric-boost-toggle" onchange="toggleNumericBoost()">
-                <span class="slider"></span>
-            </label>
-            <span class="numeric-output-label">增速</span>
-        </div>
-        
-        <div>PWM 指令 <span id="throttle-val" class="throttle-display">1500</span> μs · 电调实际输出 <span id="esc-pwm-actual">—</span> μs</div>
-
-        <div class="sync-buttons">
-            <button id="line-steering-on" onclick="requestLineSteering(true)">开启巡线转向</button>
-            <button id="line-steering-off" onclick="requestLineSteering(false)">关闭巡线并归中</button>
-        </div>
-        <div id="line-steering-status" class="sync-hint" role="status">巡线转向：等待固件状态。先归中油门再开启；丢线或反馈超时会停止动力。</div>
-        <p class="sync-hint">手动倒车使用现有油门控件，低于 1450 μs 时退出巡线并将舵机归中。回到 1500 μs 停车，重新开启巡线后再跑。</p>
-        <div id="line-steering-message" class="sync-hint" role="status"></div>
-        <section class="independent-steering-panel">
-            <h3>传感器转向</h3>
-            <p class="sync-hint">巡线、IMU、相机和联合模式互斥。联合低速测试需先在联合观察台完成标定；开启后保持静止，等待固件就绪。</p>
-            <div class="sync-buttons">
-                <button id="independent-imu-on" onclick="startIndependentSteering('imu')">开启 IMU 航向保持</button>
-                <button id="independent-camera-on" onclick="startIndependentSteering('camera')">开启相机中线转向</button>
-                <button id="fusion-on" onclick="startFusionSteering()">开启联合低速测试</button>
-                <button id="independent-off" onclick="stopIndependentSteering()">关闭转向并归中</button>
-            </div>
-            <div class="sync-buttons">
-                <label>联合测试目标车速（m/s）<input id="fusion-speed" type="number" min="0" max="0.8" step="0.01" value="0" disabled></label>
-                <button id="fusion-speed-apply" onclick="applyFusionSpeed()" disabled>应用目标车速</button>
-            </div>
-            <div id="fusion-status" class="sync-hint" role="status"></div>
-            <div id="fusion-timing" class="sync-hint"></div>
-            <div id="independent-status" class="sync-hint" role="status">独立转向：等待后台状态</div>
-            <div id="independent-imu-calibration" class="sync-hint" role="status"></div>
-            <div id="independent-observation" class="sync-hint">观测：—</div>
-            <div id="independent-camera-output" class="sync-hint" role="status"></div>
-            <div id="independent-command" class="sync-hint">候选输出：—</div>
-            <div id="independent-message" class="sync-hint" role="status"></div>
-            <details class="manual-probe-range"><summary>IMU 独立参数 · X前 / Y右 / Z下</summary>
-                <p class="sync-hint">开启时静止约2～3秒完成零偏标定，当前位置朝向为目标0°。IMU只能保持相对航向，不能单独判断横向离线；偏航会随时间漂移。重新开启会重置目标方向。</p>
-                <p id="independent-imu-travel" class="sync-hint">IMU行程：右1130 μs，中位1500 μs，左1850 μs。最大行程与航向增益分别调整。</p>
-                <form id="independent-imu-form" class="independent-settings">
-                    <label>航向增益 μs/°<input name="kp" type="number" min="0" max="50" step=".1" value="4" required></label>
-                    <label>角速度阻尼 μs/(°/s)<input name="kd" type="number" min="0" max="10" step=".1" value=".5" required></label>
-                    <label>航向死区 °<input name="deadband" type="number" min="0" max="10" step=".1" value="1" required></label>
-                    <label>最大修正 μs<input name="max_us" type="number" min="10" max="400" step="1" value="370" required></label>
-                    <label>变化速度 μs/s<input name="slew_us_s" type="number" min="50" max="1200" step="1" value="400" required></label>
-                    <label>PWM左右方向<select name="direction"><option value="1">+1：PWM增大为左转</option><option value="-1">−1：PWM减小为左转</option></select></label>
-                    <label>右侧PWM下限 μs<input name="low_us" type="number" min="1100" max="1499" step="1" value="1130" required></label>
-                    <label>左侧PWM上限 μs<input name="high_us" type="number" min="1501" max="1900" step="1" value="1850" required></label>
-                    <button type="submit">保存 IMU 独立参数</button>
-                </form>
-            </details>
-            <details class="manual-probe-range"><summary>相机独立参数与中线预览</summary>
-                <label class="sync-hint"><input id="independent-camera-toggle" type="checkbox"> 开启相机检测预览（独立于顶部 LeftCam）</label>
-                <p id="independent-camera-status" class="sync-hint" role="status">检测预览已关闭；开启并等待出图后再启动相机转向。</p>
-                <p class="sync-hint">使用左相机与黑胶带检测，共用一次硬件采集。检测预览开关与顶部显示独立；关闭转向或发生丢线后仍继续更新预览。画面偏差是归一化图像偏差，图像斜率不是车身真实航向。先核对安装朝向与画面中心；相机观测有效期500ms；丢线、低置信度或图像超时先暂时归中，1秒内恢复可继续转向，连续无效满1秒才锁定停动力，需关闭后重新开启。串口失联仍由固件250ms保护。</p>
-                <p id="independent-camera-travel" class="sync-hint">相机转向行程：右1130 μs，中位1500 μs，左1850 μs。</p>
-                <form id="independent-camera-form" class="independent-settings">
-                    <label>横向增益 μs/归一化偏差<input name="kp" type="number" min="0" max="1000" step="1" value="200" required></label>
-                    <label>图像方向增益 μs/°<input name="kd" type="number" min="0" max="100" step=".1" value=".5" required></label>
-                    <label>偏差死区<input name="deadband" type="number" min="0" max=".3" step=".01" value=".03" required></label>
-                    <label>最大修正 μs<input name="max_us" type="number" min="10" max="400" step="1" value="370" required></label>
-                    <label>变化速度 μs/s<input name="slew_us_s" type="number" min="50" max="1200" step="1" value="400" required></label>
-                    <label>PWM左右方向<select name="direction"><option value="1">+1：PWM增大为左转</option><option value="-1">−1：PWM减小为左转</option></select></label>
-                    <label>最低置信度<input name="confidence_min" type="number" min=".3" max=".99" step=".01" value=".65" required></label>
-                    <label>目标画面中心比例<input name="target_x" type="number" min=".1" max=".9" step=".01" value=".5" required></label>
-                    <label>ROI上边界比例<input name="roi_top" type="number" min=".1" max=".6" step=".01" value=".35" required></label>
-                    <label>前视位置比例<input name="lookahead" type="number" min=".1" max=".8" step=".01" value=".4" required></label>
-                    <label>阈值方法<select name="threshold_mode"><option value="otsu">Otsu自动</option><option value="fixed">固定阈值</option><option value="adaptive">自适应</option></select></label>
-                    <label>最大胶带宽度（画面比例）<input name="max_width" type="number" min=".03" max=".35" step=".01" value=".32" required></label>
-                    <label>固定阈值<input name="threshold" type="number" min="0" max="255" step="1" value="80" required></label>
-                    <label>右侧PWM下限 μs<input name="low_us" type="number" min="1100" max="1499" step="1" value="1130" required></label>
-                    <label>左侧PWM上限 μs<input name="high_us" type="number" min="1501" max="1900" step="1" value="1850" required></label>
-                    <button type="submit">保存相机独立参数</button>
-                </form>
-                <p id="independent-camera-transport" class="sync-hint" role="status"></p>
-                <img id="independent-camera-preview" alt="左相机中线检测实时预览" hidden>
-            </details>
-        </section>
-        <details class="manual-steering-panel"><summary>巡线比例响应参数与八路探头</summary>
-            <p>先退出联合观察与手动测试。点击“开启巡线转向”会先应用当前表单参数，固件确认后才开启比例模式；也可单独应用参数。允许0～3个连续探头命中；0个时归中等待，CH4和CH5同时亮起为正中，单独CH4偏左、CH5偏右。</p>
-            <div id="line-live-probes" style="display:flex;gap:6px;flex-wrap:wrap"></div><p id="line-live-quality" role="status">等待巡线数据</p>
-            <form id="line-response-form">
-                <label>胶带偏左最大偏转（μs）<input name="left_us" type="number" min="0" max="500" step="1" value="400" required></label>
-                <label>胶带偏右最大偏转（μs）<input name="right_us" type="number" min="0" max="500" step="1" value="400" required></label>
-                <label>居中区（归一化）<input name="deadband" type="number" min="0" max="0.3" step="0.001" value="0.10" required></label>
-                <label>变化速度（μs/s）<input name="slew_us_s" type="number" min="50" max="1200" value="600" required></label>
-                <label>PWM方向<select name="direction"><option value="1">+1：胶带在左时增加PWM</option><option value="-1">−1：翻转左右响应</option></select></label>
-                <button type="submit">应用比例参数（不启动）</button>
-            </form><p id="line-response-status" role="status">默认左右各400μs，可设0～500μs；实际输出受标定行程限制，设置尚未确认。</p>
-            <a href="/vehicle-lab">三路传感器独立调试开关 →</a>
-        </details>
-        <div class="sync-hint">CH1在车左侧，CH4和CH5同时亮起为正中；展开比例参数可设置更明显的响应和左右方向。上电保持原基础模式，应用参数并确认后切换比例模式；MPU6050和视觉暂不参与转向。</div>
-        <details id="manual-steering-panel" class="manual-steering-panel">
-            <summary>手动舵机调试 <span id="manual-steering-badge">未进入</span></summary>
-            <div class="manual-steering-content">
-                <p class="sync-hint">静止测试使用。进入后关闭自动巡线、锁定动力中位并暂停编码器上报；收起面板时归中退出。</p>
-                <div class="sync-buttons">
-                    <button id="manual-steering-start" onclick="manualSteeringAction('start')">进入手动测试</button>
-                    <button id="manual-steering-stop" onclick="manualSteeringAction('stop')" disabled>归中并退出</button>
-                </div>
-                <div class="manual-steering-reading">固件输出 <strong id="manual-steering-current">—</strong> μs <span id="manual-steering-range">范围 1100～1900 μs</span></div>
-                <label class="manual-steering-slider-label" for="manual-steering-slider">目标脉宽</label>
-                <input id="manual-steering-slider" type="range" min="1100" max="1900" step="5" value="1500" data-manual-adjust disabled>
-                <div class="manual-steering-values"><span id="manual-steering-low">1100</span><span id="manual-steering-mid">中位 1500</span><span id="manual-steering-high">1900</span></div>
-                <div class="manual-steering-input-row">
-                    <label for="manual-steering-input">目标</label>
-                    <input id="manual-steering-input" type="number" min="1100" max="1900" step="1" value="1500" inputmode="numeric" data-manual-adjust disabled>
-                    <span>μs</span><button id="manual-steering-apply" onclick="applyManualSteering()" data-manual-adjust disabled>应用</button>
-                </div>
-                <div class="sync-buttons manual-steering-steps">
-                    <button id="manual-step-minus-50" onclick="stepManualSteering(-50)" data-manual-delta="-50" data-manual-adjust disabled>−50 μs</button>
-                    <button id="manual-step-minus-10" onclick="stepManualSteering(-10)" data-manual-delta="-10" data-manual-adjust disabled>−10 μs</button>
-                    <button id="manual-steering-minus" data-manual-delta="-5" onclick="stepManualSteering(-5)" data-manual-adjust disabled>−5 μs</button>
-                    <button data-manual-delta="-1" onclick="stepManualSteering(-1)" data-manual-adjust disabled>−1 μs</button>
-                    <button id="manual-steering-center" onclick="manualSteeringAction('center')" data-manual-adjust disabled>舵机回中</button>
-                    <button data-manual-delta="1" onclick="stepManualSteering(1)" data-manual-adjust disabled>＋1 μs</button>
-                    <button id="manual-steering-plus" data-manual-delta="5" onclick="stepManualSteering(5)" data-manual-adjust disabled>＋5 μs</button>
-                    <button id="manual-step-plus-10" onclick="stepManualSteering(10)" data-manual-delta="10" data-manual-adjust disabled>＋10 μs</button>
-                    <button id="manual-step-plus-50" onclick="stepManualSteering(50)" data-manual-delta="50" data-manual-adjust disabled>＋50 μs</button>
-                </div>
-                <div class="manual-probe-range">
-                    <p class="sync-hint">固定下限 1100 μs · 中位 1500 μs · 上限 1900 μs</p>
-                    <small class="sync-hint" id="manual-probe-hint">手动调试范围固定为1100～1900 μs。</small>
-                </div>
-                <div id="manual-steering-calibration-hint" class="sync-hint">中位固定1500 μs。若此时车轮不直，请调整舵盘或连杆安装。</div>
-                <div id="manual-steering-status" class="sync-hint" role="status" aria-live="polite">先归中油门，再进入手动测试。</div>
-                <section class="manual-calibration">
-                    <h4>左右端点与前轮转角标定</h4>
-                    <p class="sync-hint">固定中位1500μs，先确认车轮直行后记录0°；向两侧逐步调整，停稳后记录。用量角工具测同一前轮，左转为正、右转为负。端点记录可以不填角度；按下记录不会移动舵机，也不会修改自动控制行程。</p>
-                    <div class="manual-steering-input-row"><label for="manual-wheel-angle">实测前轮角度</label><input id="manual-wheel-angle" type="number" min="-45" max="45" step="0.1" placeholder="可留空" inputmode="decimal"><span>°</span></div>
-                    <div class="sync-buttons">
-                        <button id="manual-record-point" onclick="recordManualCalibration('point')" data-calibration-save disabled>记录当前 PWM＋角度</button>
-                        <button id="manual-record-left" onclick="recordManualCalibration('left')" data-calibration-save disabled>记录为最左端点</button>
-                        <button id="manual-record-right" onclick="recordManualCalibration('right')" data-calibration-save disabled>记录为最右端点</button>
-                    </div>
-                    <p class="sync-hint">最左：<strong id="manual-left-endpoint">未记录</strong>　最右：<strong id="manual-right-endpoint">未记录</strong></p>
-                    <p class="sync-hint">当前估计前轮角度：<strong id="manual-estimated-angle">—</strong> <span id="manual-angle-hint">需要至少左、直行、右三个实测点</span></p>
-                    <canvas id="manual-calibration-chart" height="200" aria-label="PWM与人工测量前轮角度对应图"></canvas>
-                    <div class="manual-calibration-table"><table><thead><tr><th>PWM / μs</th><th>人工角度 / °</th><th>标记</th><th>操作</th></tr></thead><tbody id="manual-calibration-points"></tbody></table></div>
-                    <div class="manual-steering-input-row"><label for="manual-preview-angle">查询角度</label><input id="manual-preview-angle" type="number" min="-45" max="45" step="0.1" placeholder="例如10"><span>°</span><button onclick="previewManualAngle()">计算对应 PWM</button></div>
-                    <p id="manual-angle-preview" class="sync-hint">仅在实测区间内插值，查询不会发送舵机命令。</p>
-                    <a href="/steering/manual/calibration/export">下载标定 CSV</a>
-                    <p id="manual-calibration-message" class="sync-hint" role="status"></p>
-                    <small class="sync-hint">记录保存在香橙派 Vehicle_Calibration/profile.json，与状态测试台共用；更改舵盘或连杆安装后需重新记录。估计角度是插值值，不是角度反馈。</small>
-                </section>
-                <small class="sync-hint">先用小步调整确认实际左右方向。显示值为固件脉宽指令，并非实测车轮角度。</small>
-            </div>
-        </details>
-        <div class="sync-buttons"><a href="/imu">MPU6050 三维姿态测试 →</a></div>
-        <details class="manual-steering-panel"><summary>状态估计与执行器标定</summary>
-            <p class="sync-hint">联合观察、安装尺寸、前轮转角标定和后续融合接口。此阶段仅观察，不接管自动驾驶。</p>
-            <a href="/vehicle-lab">打开标定与状态测试台 →</a>
-        </details>
-
-        <div style="margin-top: 20px; gap: 20px; display: flex; justify-content: center;">
-            <button class="btn-neutral" onclick="setThrottle(1500)">归中 (Neutral)</button>
-            <button class="btn-estop" onclick="triggerEStop()">🚨 紧急刹车 (E-STOP)</button>
-        </div>
-    </div>
-
-    </div>
+    {% include 'sync_panel.html' %}
 
     <script src="{{ url_for('static', filename='js/camera_preview.js') }}?v=3-grace"></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=manual-reverse-1"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=drive-console-1"></script>
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
     <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>
-    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=15-fusion-reacquisition"></script>
+    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=camera-far-1"></script>
     <script src="{{ url_for('static', filename='js/line_response.js') }}?v=4"></script>
     <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=fusion-record-1"></script>
 </body>

@@ -402,10 +402,14 @@ def render_overlay(frame, result, config, control_label="DEMO: no steering outpu
         message = f"near={result['near_error_norm']:+.3f} ahead={result['lookahead_error_norm']:+.3f} angle={result['image_angle_deg']:+.1f}"
     else:
         message = "INVALID: " + result["reason"]
-    cv2.rectangle(overlay, (0, 0), (width, 50), (20, 20, 20), -1)
-    cv2.putText(overlay, message, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (240, 240, 240), 1)
-    cv2.putText(overlay, f"confidence={result['confidence']:.2f} | {control_label}",
-                (8, 41), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (210, 210, 210), 1)
+    cv2.rectangle(overlay, (0, 0), (width, 37), (20, 20, 20), -1)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for text, baseline, scale, color in (
+        (message, 15, .5, (240, 240, 240)),
+        (f"confidence={result['confidence']:.2f} | {control_label}", 31, .42, (210, 210, 210)),
+    ):
+        text_width = cv2.getTextSize(text, font, scale, 1)[0][0]
+        cv2.putText(overlay, text, (8, baseline), font, scale*min(1., (width-16)/text_width), color, 1, cv2.LINE_AA)
     return overlay
 
 

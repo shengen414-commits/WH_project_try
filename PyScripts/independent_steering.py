@@ -25,8 +25,8 @@ except ImportError:
 DEFAULTS={
     'imu':{'kp':4.,'kd':.5,'deadband':1.,'max_us':370,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850},
     'camera':{'kp':200.,'kd':.5,'deadband':.03,'max_us':370,'low_us':1130,'high_us':1850,'slew_us_s':400,'direction':1,
-              'max_width':.32,'confidence_min':.65,'target_x':.5,'roi_top':.35,'lookahead':.4,'threshold_mode':'otsu','threshold':80},
-    'fusion':{'max_us':140,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850}}
+              'max_width':.32,'confidence_min':.65,'target_x':.5,'roi_top':.25,'lookahead':.28,'threshold_mode':'otsu','threshold':80},
+    'fusion':{'max_us':140,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850,'roi_top':.35}}
 
 
 def validate_settings(source,data):
@@ -82,7 +82,7 @@ class IndependentSteering:
         if self.path.exists():
             try:
                 saved=json.loads(self.path.read_text(encoding='utf-8'))
-                if saved.get('schema') not in (1,2,3,4):raise ValueError('配置版本不支持')
+                if saved.get('schema') not in (1,2,3,4,5):raise ValueError('配置版本不支持')
                 profiles=copy.deepcopy(saved['profiles'])
                 if saved['schema']==1:
                     # One-time migration: adopt the explicitly requested measured IMU travel,
@@ -90,8 +90,16 @@ class IndependentSteering:
                     profiles['imu'].update(max_us=370,low_us=1130,high_us=1850)
                 if saved['schema']<3:
                     profiles['camera'].update(max_us=370,low_us=1130,high_us=1850)
-                profiles['camera'].setdefault('max_width',.32)
+                camera=profiles['camera']
+                camera.setdefault('max_width',.32)
+                fusion_roi=(camera.get('roi_top') if saved['schema']<5 else
+                            profiles['fusion'].get('roi_top',DEFAULTS['fusion']['roi_top']))
+                if type(fusion_roi) not in (int,float) or not .1<=fusion_roi<=.6:
+                    raise ValueError('联合视觉 ROI 上边界超出范围')
+                if saved['schema']<5 and (camera.get('roi_top'),camera.get('lookahead'))==(.35,.4):
+                    camera.update(roi_top=DEFAULTS['camera']['roi_top'],lookahead=DEFAULTS['camera']['lookahead'])
                 for source in ('imu','camera'):self.settings[source]=validate_settings(source,profiles[source])
+                self.settings['fusion']['roi_top']=fusion_roi
             except (ValueError,TypeError,KeyError,OSError) as exc:
                 self.error=f'独立转向参数未载入：{exc}；请检查并保存参数后再开启'
 
@@ -189,7 +197,8 @@ class IndependentSteering:
             geometry['meters_per_count']*geometry['encoder_sign'],geometry['wheelbase_m'])
         self.fusion_capture(True)
         try:
-            self.fusion_vision=FusionVision(self.camera,profile['camera'],self.settings['camera'],self.clock,
+            vision_settings={**self.settings['camera'],'roi_top':self.settings['fusion']['roi_top']}
+            self.fusion_vision=FusionVision(self.camera,profile['camera'],vision_settings,self.clock,
                                           on_observation=self.fusion_wakeup.set)
         except (OSError,ValueError):
             self.fusion_capture(False)
@@ -212,7 +221,7 @@ class IndependentSteering:
             temporary=self.path.with_suffix('.tmp')
             try:
                 with temporary.open('w',encoding='utf-8') as f:
-                    json.dump({'schema':4,'profiles':profiles},f,ensure_ascii=False,allow_nan=False,indent=2)
+                    json.dump({'schema':5,'profiles':profiles},f,ensure_ascii=False,allow_nan=False,indent=2)
                     f.flush();os.fsync(f.fileno())
                 os.replace(temporary,self.path)
             finally:
@@ -508,7 +517,12 @@ class IndependentSteering:
             fresh=0<=self.clock()-read_at<=observation_timeout('camera')
             preview_result={**result,'control_valid':observation.valid and fresh}
             gate='STALE' if not fresh else 'OK' if observation.valid else f"{observation.reason} {observation.confidence:.2f}<{p['confidence_min']:.2f}"
-            overlay=render_overlay(image,preview_result,self.detector.config,control_label=f'PREVIEW gate={gate}')
+            with self.lock:
+                sent=(self.owned and self.source=='camera' and self.phase=='running' and
+                      self.camera_invalid_since is None and self.proposal is not None and
+                      self.proposal.sequence==observation.sequence and self.last_target_at is not None)
+            label='STEER' if sent and preview_result['control_valid'] else 'PREVIEW'
+            overlay=render_overlay(image,preview_result,self.detector.config,control_label=f'{label} gate={gate}')
             overlay=cv2.resize(overlay,(320,240));ok,encoded=cv2.imencode('.jpg',overlay,[cv2.IMWRITE_JPEG_QUALITY,65])
             if ok:jpeg=encoded.tobytes()
         end=timing.perf_counter()

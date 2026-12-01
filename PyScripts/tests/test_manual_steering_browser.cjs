@@ -27,7 +27,7 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
         let steeringState={mode:'OFF',fresh:true,reason:'disabled'};
         const independent={phase:'off',blocking:false,source:null,request:{status:'idle'},firmware:{},fresh:false,jpeg_sequence:0,settings:{
             imu:{kp:4,kd:.5,deadband:1,max_us:370,slew_us_s:400,direction:1,low_us:1130,high_us:1850},
-            camera:{max_width:.32,kp:200,kd:.5,deadband:.03,max_us:370,low_us:1130,high_us:1850,slew_us_s:400,direction:1,confidence_min:.65,target_x:.5,roi_top:.35,lookahead:.4,threshold_mode:'otsu',threshold:80}}};
+            camera:{max_width:.32,kp:200,kd:.5,deadband:.03,max_us:370,low_us:1130,high_us:1850,slew_us_s:400,direction:1,confidence_min:.65,target_x:.5,roi_top:.25,lookahead:.28,threshold_mode:'otsu',threshold:80}}};
         const independentActions=[],cameraToggles=[];let detectionImages=0;
         const fusionRecord = { status: 'idle' }, fusionCommands = [];
         independent.camera={enabled:false,observation:null,observation_age_ms:null,error:null,processing_ms:null};
@@ -119,6 +119,30 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
             return route.fulfill({ status: 404, body: '' });
         });
         await page.goto('http://manual.test/');
+        await page.setViewportSize({ width: 1366, height: 768 });
+        const layout = await page.evaluate(() => {
+            const drive = document.getElementById('drive-console');
+            const scan = document.getElementById('scan-recording-panel');
+            const pwm = drive.querySelector('.drive-pwm').getBoundingClientRect();
+            const steering = drive.querySelector('.independent-steering-panel').getBoundingClientRect();
+            return {
+                afterCharts: document.querySelector('.dashboard').nextElementSibling === drive,
+                sameRow: Math.abs(pwm.top-steering.top) < 1 && pwm.right < steering.left,
+                actionsInView: ['.btn-estop', '#independent-camera-on', '#fusion-speed', '#independent-camera-toggle']
+                    .every(selector => document.querySelector(selector).getBoundingClientRect().bottom <= innerHeight),
+                scanLast: scan.nextElementSibling.tagName === 'SCRIPT',
+            };
+        });
+        assert.deepEqual(layout,{ afterCharts:true, sameRow:true, actionsInView:true, scanLast:true });
+        const scan = page.locator('#scan-recording-panel');
+        assert.equal(await scan.getAttribute('open'), null);
+        assert.ok(await page.locator('#sync-connection-light').isVisible());
+        assert.equal(await page.locator('#sync-start').isVisible(), false);
+        await scan.locator(':scope > summary').click();
+        assert.ok(await page.locator('#sync-start').isVisible());
+        assert.ok(await page.locator('[data-sync-command="VER"]').isVisible());
+        await scan.locator(':scope > summary').click();
+        await page.setViewportSize({ width: 1440, height: 1000 });
         const fusionCamera = page.locator('#fusion-record-camera');
         assert.equal(await fusionCamera.isChecked(), false);
         await page.locator('label:has(#cam-toggle-right)').click();
@@ -245,6 +269,12 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
         ack();
         await page.waitForFunction(() => !document.getElementById('throttle-slider').disabled);
         await page.setViewportSize({ width: 390, height: 844 });
+        const stacked = await page.evaluate(() => {
+            const pwm = document.querySelector('.drive-pwm').getBoundingClientRect();
+            const steering = document.querySelector('.independent-steering-panel').getBoundingClientRect();
+            return pwm.bottom < steering.top && Math.abs(pwm.left-steering.left) < 1;
+        });
+        assert.ok(stacked);
         await panel.locator(':scope > summary').click();
         const overflow = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth,
             elements: [...document.querySelectorAll('body *')].map(node => ({ tag: node.tagName, id: node.id,
@@ -276,11 +306,17 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
         await page.waitForFunction(()=>!document.getElementById('independent-camera-on').disabled);
         await page.locator('#independent-camera-on').click();
         await page.waitForFunction(()=>document.getElementById('independent-status').textContent.includes('等待固件确认'));
-        Object.assign(independent,{phase:'running',observation:{source:'camera',image_offset_norm:.2,image_heading_deg:1,confidence:.9},proposal:{correction:-.5},observation_age_ms:20,firmware:{pwm:1460,ready:'1',reason:'tracking'}});
-        await page.waitForFunction(()=>document.getElementById('independent-observation').textContent.includes('画面偏差 0.200'));
-        independent.proposal={correction:0,lateral_us:40,heading_us:-40,requested_us:0,limited_us:0};
-        await page.waitForFunction(()=>document.getElementById('independent-camera-output').textContent.includes('计算目标PWM 1500'));
-        assert.ok((await page.locator('#independent-camera-output').innerText()).includes('两项方向相反'));
+        Object.assign(independent,{phase:'running',observation:{source:'camera',image_offset_norm:.2,image_near_offset_norm:.4,
+            image_heading_deg:-11,confidence:.9},proposal:{correction:-.06,lateral_us:-42,heading_us:21,requested_us:-21,
+            limited_us:-21,image_control_offset_norm:.24,heading_limited:true},observation_age_ms:20,
+            firmware:{pwm:1485,ready:'1',reason:'tracking'}});
+        await page.waitForFunction(()=>document.getElementById('independent-observation').textContent.includes('前视偏差 0.200'));
+        assert.ok((await page.locator('#independent-observation').innerText()).includes('近端偏差 0.400'));
+        await page.waitForFunction(()=>document.getElementById('independent-camera-output').textContent.includes('计算目标PWM 1479'));
+        assert.ok((await page.locator('#independent-camera-output').innerText()).includes('方向项已限幅'));
+        independent.camera_recovery={active:true};
+        await page.waitForFunction(()=>document.getElementById('independent-camera-output').textContent.includes('当前目标 PWM 为 1500'));
+        independent.camera_recovery={active:false};
 
         Object.assign(independent,{phase:'fault',firmware:{pwm:1500,reason:'host_target_stale'}});
         await page.waitForFunction(()=>document.getElementById('independent-status').textContent.includes('已停止'));
@@ -291,8 +327,7 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
         await page.waitForFunction(()=>!document.getElementById('independent-imu-on').disabled);
         assert.equal(independentActions.filter(v=>v.action==='save').length,2);
         assert.deepEqual(throttle,[]);
-        await page.locator('#independent-camera-toggle').evaluate(node=>node.closest('details').open=true);
-        await page.locator('label.switch').filter({has:page.locator('#cam-toggle-left')}).click();
+        await page.locator('label.camera-toggle').filter({has:page.locator('#cam-toggle-left')}).click();
         const topBefore=await page.locator('#cam-toggle-left').isChecked();
         await page.locator('#independent-camera-toggle').check();
         await page.waitForFunction(()=>document.getElementById('independent-camera-status').textContent.includes('已开启'));
@@ -300,6 +335,15 @@ const html = execFileSync(process.env.PYTHON || 'python', ['-X', 'utf8', '-B', '
         assert.equal(await page.locator('#cam-toggle-left').isChecked(),topBefore);
         await page.waitForFunction(()=>document.getElementById('independent-camera-preview').getAttribute('src')?.startsWith('blob:'));
         assert.ok(detectionImages>=2); // First empty frame must not stop subsequent refreshes.
+        await page.setViewportSize({ width: 1366, height: 768 });
+        assert.ok(await page.evaluate(() => {
+            window.scrollTo(0, 0);
+            const preview = document.getElementById('independent-camera-preview').getBoundingClientRect();
+            const throttle = document.getElementById('throttle-slider').getBoundingClientRect();
+            const settings = document.querySelector('#camera-settings-panel > summary').getBoundingClientRect();
+            return Math.max(preview.bottom, settings.bottom) <= innerHeight && preview.left > throttle.right;
+        }));
+        await page.setViewportSize({ width: 390, height: 844 });
         Object.assign(independent,{source:'camera',phase:'fault',blocking:true,message:'host_sensor_invalid'});
         independent.camera.observation={source:'camera',valid:true,confidence:.95,reason:'ok',image_offset_norm:.1,image_heading_deg:2};
         independent.camera.observation_age_ms=30;
