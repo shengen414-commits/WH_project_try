@@ -197,7 +197,7 @@
                         <p id="independent-camera-transport" class="sync-hint" role="status"></p>
                     </details>
                     <details class="manual-steering-panel"><summary>巡线比例响应参数与八路探头</summary>
-                        <p>先退出联合观察和手动测试。开启巡线转向前会应用表单参数并等待固件确认。1～4 个连续探头命中有效，0 个时归中等待。宽胶带居中时 CH3～CH6 同时命中，窄胶带居中时 CH4～CH5 同时命中。</p>
+                        <p>先退出联合观察和手动测试。开启巡线转向前会应用表单参数并等待固件确认。CH1～CH7 中有 1～5 路连续命中时有效，0 路时归中等待。CH3～CH6 或 CH4～CH5 同时命中时居中。</p>
                         <div id="line-live-probes" style="display:flex;gap:6px;flex-wrap:wrap"></div><p id="line-live-quality" role="status">等待巡线数据</p>
                         <form id="line-response-form">
                             <label>胶带偏左最大偏转（μs）<input name="left_us" type="number" min="0" max="500" step="1" value="400" required></label>
@@ -342,12 +342,12 @@
     {% include 'sync_panel.html' %}
 
     <script src="{{ url_for('static', filename='js/camera_preview.js') }}?v=3-grace"></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=drive-console-2"></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=drive-console-3"></script>
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
     <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>
     <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=ground-band-1"></script>
-    <script src="{{ url_for('static', filename='js/line_response.js') }}?v=ch8-monitor"></script>
+    <script src="{{ url_for('static', filename='js/line_response.js') }}?v=ch8-monitor-2"></script>
     <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=fusion-record-1"></script>
 </body>
 </html>

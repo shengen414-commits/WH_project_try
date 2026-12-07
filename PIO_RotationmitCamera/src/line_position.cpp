@@ -23,7 +23,7 @@ LinePosition estimateLinePosition(const LineSensorFrame& frame) {
         position.status = LinePositionStatus::MultipleSegments;
         return position;
     }
-    if (position.activeCount > 4) {
+    if (position.activeCount > 5) {
         position.status = LinePositionStatus::TooWide;
         return position;
     }

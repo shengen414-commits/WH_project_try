@@ -75,7 +75,12 @@ class VehicleLabWebTests(unittest.TestCase):
         self.assertEqual(line['center_channel'], 3.5)
         self.assertEqual(line['raw_mask'], 188)
         self.now[0] += .02
-        self.lab.feed('[OBS],2,1040,0,124,124,1040,1500,1500,1200,1800')
+        self.lab.feed('[OBS],2,1040,0,252,124,1040,1500,1500,1200,1800')
+        line = self.client.get('/vehicle-lab/status').json['raw']['line']
+        self.assertEqual(line['reason'], 'valid')
+        self.assertEqual(line['center_channel'], 4)
+        self.now[0] += .02
+        self.lab.feed('[OBS],3,1060,0,126,126,1060,1500,1500,1200,1800')
         line = self.client.get('/vehicle-lab/status').json['raw']['line']
         self.assertEqual(line['reason'], 'too_wide')
 

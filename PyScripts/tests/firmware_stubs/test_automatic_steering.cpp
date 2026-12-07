@@ -97,7 +97,7 @@ int main() {
     assert(pwmOutputs[14]==1500 && pwmOutputs[12]==1500);
     cycle(0x18);
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Line && pwmOutputs[14]==1500);
-    cycle(0x1f);
+    cycle(0x3f);
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Fault);
     assert(pwmOutputs[12] == 1500 && pwmOutputs[14] == 1500);
     feed("T2000\nB1900\n");
@@ -202,6 +202,8 @@ int main() {
     for(int i=0;i<40;++i)cycle(0x3c); // CH3–CH6 center the wider tape.
     assert(automaticSteeringState().mode==AutomaticSteeringMode::Line && pwmOutputs[12]==steeringCenterUs());
     cycle(0x7c);
+    assert(automaticSteeringState().mode==AutomaticSteeringMode::Line);
+    cycle(0x7e);
     assert(automaticSteeringState().mode==AutomaticSteeringMode::Fault && pwmOutputs[12]==steeringCenterUs());
     assert(std::string(automaticSteeringState().reason)=="line_too_wide");
     feed("N0\n@K180,120,.160,600,-1,503\n"); cycle(0x18);feed("N1\n");
@@ -216,7 +218,7 @@ int main() {
     feed("N0\n");
     // Reproduce rejected arming while UART is full: Off status must be retried.
     Serial.output.clear(); Serial.capacity = 0;
-    cycle(0x1f); // Five hits reject arming, remains Off.
+    cycle(0x3f); // Six hits reject arming, remains Off.
     Serial.output.clear(); // Ignore unrelated DRIVE diagnostics from the preceding control tick.
     feed("N1,42\n");
     assert(automaticSteeringState().mode == AutomaticSteeringMode::Off);

@@ -18,7 +18,7 @@
             node.style.cssText=`padding:6px;border-radius:4px;background:${p.fresh&&p.mask!==null&&(p.mask&(1<<i))?'#176b56':'#263541'};color:white`;
             return node;
         }));
-        const reasons={valid:'有效：1～4个连续探头命中',waiting:'合规：0个命中，归中等待胶带',lost:'丢线',all_active:'参与控制的探头全命中，无效',too_wide:'超过四个探头命中，无效',multiple_segments:'分离命中，无效'};
+        const reasons={valid:'有效：1～5个连续探头命中',waiting:'合规：0个命中，归中等待胶带',lost:'丢线',all_active:'参与控制的探头全命中，无效',too_wide:'超过五个探头命中，无效',multiple_segments:'分离命中，无效'};
         const channelBits = mask => Number.isInteger(mask)
             ? Array.from({length:8},(_,i) => (mask >> i) & 1).join('')
             : '—';

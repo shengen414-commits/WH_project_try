@@ -20,17 +20,17 @@ class LineResponseTests(unittest.TestCase):
         self.response.invalidate('reboot')
         self.assertIsNone(self.response.snapshot()['applied'])
 
-    def test_all_masks_accept_up_to_four_contiguous_probes(self):
+    def test_all_masks_accept_up_to_five_contiguous_probes(self):
         for mask in range(256):
             self.response.feed(f'[LINE],{mask},1000,{mask},{mask}')
             hits=[i for i in range(8) if mask&(1<<i)]
-            valid=bool(hits) and len(hits)<=4 and hits[-1]-hits[0]+1==len(hits)
+            valid=bool(hits) and len(hits)<=5 and hits[-1]-hits[0]+1==len(hits)
             self.assertEqual(self.response.snapshot()['probes']['valid'],valid)
             self.assertEqual(self.response.snapshot()['probes']['compliant'],valid or mask==0)
         self.response.feed('[LINE],1,1000,24,24')
         self.assertEqual(self.response.snapshot()['probes']['side'],'center')
         for mask,side in [(8,'left'),(16,'right'),(56,'right'),(0x1e,'left'),(0x3c,'center'),
-                          (0x78,'right'),(0x7c,None),(0,None)]:
+                          (0x78,'right'),(0x3e,'left'),(0x7c,'right'),(0x7e,None),(0,None)]:
             self.response.feed(f'[LINE],1,1000,{mask},{mask}')
             self.assertEqual(self.response.snapshot()['probes']['side'],side)
         self.assertEqual(self.response.snapshot()['probes']['reason'],'waiting')

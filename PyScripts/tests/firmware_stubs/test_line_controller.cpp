@@ -39,11 +39,13 @@ int main() {
     assert(wideCenter.valid() && wideCenter.activeCount == 4 && wideCenter.normalizedError == 0);
     assert(estimateLinePosition({0, 0, 0x1e, 0x1e}).normalizedError < 0);
     assert(estimateLinePosition({0, 0, 0x78, 0x78}).normalizedError > 0);
-    assert(estimateLinePosition({0, 0, 0x7c, 0x7c}).status == LinePositionStatus::TooWide);
+    assert(estimateLinePosition({0, 0, 0x3e, 0x3e}).centerChannel == 3.0f);
+    assert(estimateLinePosition({0, 0, 0x7c, 0x7c}).centerChannel == 4.0f);
+    assert(estimateLinePosition({0, 0, 0x7e, 0x7e}).status == LinePositionStatus::TooWide);
     for (int mask=0;mask<256;++mask) {
         int count=0;for(int bit=0;bit<8;++bit)if(mask&(1<<bit))++count;
         int stripped=mask; while(stripped && !(stripped&1)) stripped>>=1;
-        const bool expected=count>=1 && count<=4 && (stripped&(stripped+1))==0;
+        const bool expected=count>=1 && count<=5 && (stripped&(stripped+1))==0;
         assert(estimateLinePosition({0,0,(uint8_t)mask,(uint8_t)mask}).compliant()==(expected || mask==0));
         assert(estimateLinePosition({0,0,(uint8_t)mask,(uint8_t)mask}).valid()==expected);
     }
@@ -128,8 +130,8 @@ int main() {
     assert(scan(0).lineMask == 0);
     assert(scan(0x18).lineMask == 0);
     assert(scan(0x18).lineMask == 0x18);
-    assert(scan(0x3e).lineMask == 0x18); // Isolated extra hits are dropped.
-    assert(estimateLinePosition(scan(0x3e)).status == LinePositionStatus::TooWide);
+    assert(scan(0x3f).lineMask == 0x18); // Isolated extra hits are dropped.
+    assert(estimateLinePosition(scan(0x3f)).status == LinePositionStatus::TooWide);
     assert(estimateLinePosition(scan(0x41)).status == LinePositionStatus::TooWide);
     assert(estimateLinePosition(scan(0x41)).status == LinePositionStatus::MultipleSegments);
     assert(estimateLinePosition(scan(0x7f)).status == LinePositionStatus::AllActive);
@@ -165,4 +167,8 @@ int main() {
         assert(wide.rawMask == raw && wide.lineMask == 0x3c);
         assert(estimateLinePosition(wide).normalizedError == 0);
     }
+    scan(0xfc);
+    const auto fiveWithX8 = scan(0xfc);
+    assert(fiveWithX8.rawMask == 0xfc && fiveWithX8.lineMask == 0x7c);
+    assert(estimateLinePosition(fiveWithX8).valid());
 }

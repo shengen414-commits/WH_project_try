@@ -347,7 +347,7 @@ class VehicleLab:
                 elif not bits: line_reason = 'waiting'
                 elif mask in (0x7f,0xff): line_reason = 'all_active'
                 elif bits[-1]-bits[0]+1 != len(bits): line_reason = 'multiple_segments'
-                elif len(bits)>4: line_reason = 'too_wide'
+                elif len(bits)>5: line_reason = 'too_wide'
                 channel = sum(bits)/len(bits) if bits and line_reason == 'valid' else None
                 self.raw['line'] = {'raw_mask': raw, 'mask': mask, 'center_channel': channel, 'reason': line_reason, 'device_ms': line_ms}
                 if not self.channels['line']:

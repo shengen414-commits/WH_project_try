@@ -74,7 +74,7 @@ class LineResponse:
                 return False
             hits = [i for i in range(8) if mask & (1<<i)]
             contiguous = bool(hits) and hits[-1]-hits[0]+1 == len(hits)
-            valid = contiguous and len(hits) <= 4
+            valid = contiguous and len(hits) <= 5
             center = sum(hits)/len(hits) if valid else None
             reason = 'valid' if valid else 'waiting' if not hits else 'all_active' if mask in (0x7f,0xff) else 'multiple_segments' if not contiguous else 'too_wide'
             with self.lock:
