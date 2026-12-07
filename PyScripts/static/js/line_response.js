@@ -19,8 +19,11 @@
             return node;
         }));
         const reasons={valid:'有效：1～3个连续探头命中',waiting:'合规：0个命中，归中等待胶带',lost:'丢线',all_active:'八路全命中，无效',too_wide:'超过三个探头命中，无效',multiple_segments:'分离命中，无效'};
+        const channelBits = mask => Number.isInteger(mask)
+            ? Array.from({length:8},(_,i) => (mask >> i) & 1).join('')
+            : '—';
         document.getElementById('line-live-quality').textContent=p.fresh?
-            `${reasons[p.reason]||p.reason}｜中心 ${Number.isFinite(p.center_channel)?(p.center_channel+1).toFixed(1):'—'}｜${{left:'胶带偏左',right:'胶带偏右',center:'居中'}[p.side]||'不输出有效位置'}`:'等待新鲜巡线数据；退出联合观察和手动测试后查看';
+            `${reasons[p.reason]||p.reason}｜中心 ${Number.isFinite(p.center_channel)?(p.center_channel+1).toFixed(1):'—'}｜${{left:'胶带偏左',right:'胶带偏右',center:'居中'}[p.side]||'不输出有效位置'}｜原始 HIGH ${channelBits(p.raw_mask)} · 控制命中 ${channelBits(p.mask)}（CH1→CH8）`:'等待新鲜巡线数据；退出联合观察和手动测试后查看';
         const request=data.request||{};
         if((request.sent_at??-1)<sentAt)return;
         sentAt=request.sent_at??-1;

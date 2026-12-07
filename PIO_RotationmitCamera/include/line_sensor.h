@@ -19,7 +19,7 @@ struct LineSensorFrame {
     uint32_t sequence;
     uint32_t timeMs;       // Completion time of the sequential eight-channel scan.
     uint8_t rawMask;       // Bit 0 = CH1, bit 7 = CH8; 1 = electrical HIGH.
-    uint8_t lineMask;      // Bits set where raw level matches LINE_LEVEL.
+    uint8_t lineMask;      // Target-level hits after the scan-to-scan filter.
 };
 
 // Returns false without configuring pins if the pin assignment is invalid.
