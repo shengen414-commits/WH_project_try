@@ -34,7 +34,7 @@ class GroundBandDetector:
                 max(abs(lower[1]), abs(upper[1])) > 1 or
                 upper[0] - lower[0] < .15 or upper[0] - lower[0] > 1.5):
             raise ValueError('地面标定范围不适合暗带预览')
-        longitudinal_margin = .12 if extend_search else 0
+        longitudinal_margin = .30 if extend_search else 0
         lateral_margin = .06 if extend_search else 0
         lower[1] -= lateral_margin
         upper += [longitudinal_margin, lateral_margin]
@@ -51,7 +51,8 @@ class GroundBandDetector:
         if extend_search:
             dx = round(longitudinal_margin / (self.STEP * 2))
             dy = round(lateral_margin / self.STEP)
-            self.valid = cv2.dilate(self.valid, np.ones((2*dx+1, 2*dy+1), np.uint8))
+            # Grow toward the road ahead only; keep the near limit clear of the car.
+            self.valid = cv2.dilate(self.valid, np.ones((dx+1, 2*dy+1), np.uint8), anchor=(dy,dx))
             contours, _ = cv2.findContours(self.valid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if contours:
                 pixels = max(contours, key=cv2.contourArea)[:,0,::-1]
@@ -72,6 +73,9 @@ class GroundBandDetector:
             margin = half + shoulder
             if 2 * margin + 1 < len(self.y):
                 self.templates.append((half, shoulder))
+        # The calibrated region gives a more reliable width estimate than
+        # reflections at the furthest, extrapolated edge of the search.
+        self.width_seed = GroundBandDetector(config, calibration) if extend_search and not tape_width_mm else None
 
     def _pixels(self, ground, size):
         shape = ground.shape
@@ -81,7 +85,7 @@ class GroundBandDetector:
         pixels = (pixels.reshape(shape) + .5) * (np.array(size) / self.image_size) - .5
         return pixels
 
-    def _scores(self, gray):
+    def _scores(self, gray, preferred_half=None):
         size = list(gray.shape[::-1])
         if self.map_size != size:
             pixels = self._pixels(self.ground, size).astype(np.float32)
@@ -99,6 +103,8 @@ class GroundBandDetector:
         counts = np.pad(self.inside.cumsum(axis=1), ((0, 0), (1, 0)))
         fits = []
         for half, shoulder in self.templates:
+            if preferred_half is not None and half != preferred_half:
+                continue
             margin = half + shoulder
             centers = np.arange(margin, len(self.y) - margin)
             left, right = centers - half, centers + half + 1
@@ -154,7 +160,12 @@ class GroundBandDetector:
         if not self.templates:
             result['reason'] = 'ground_band_width_outside_calibration'
             return result, None, gray
-        fits = self._scores(gray)
+        preferred_half = None
+        if self.width_seed is not None:
+            seed, _, _ = self.width_seed.detect(gray)
+            if seed['valid'] and seed['confidence'] >= .6:
+                preferred_half = round(seed['ground_width_mm'] / (2000 * self.STEP))
+        fits = self._scores(gray, preferred_half)
         if not fits:
             return result, None, gray
         fits.sort(key=lambda v: v[0], reverse=True)

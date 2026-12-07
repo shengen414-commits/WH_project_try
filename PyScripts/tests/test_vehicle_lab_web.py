@@ -65,6 +65,19 @@ class VehicleLabWebTests(unittest.TestCase):
         self.assertNotIn('imu',self.lab.raw)
         self.assertEqual(self.client.post('/vehicle-lab/channels',json={'line':1,'imu':True,'camera':True}).status_code,409)
 
+    def test_wide_centered_tape_is_a_valid_joint_line_observation(self):
+        self.lab.owned = True
+        self.lab.feed('[LAB],1000,1,0',10.)
+        self.now[0] = 10.02
+        self.lab.feed('[OBS],1,1020,0,60,60,1020,1500,1500,1200,1800')
+        line = self.client.get('/vehicle-lab/status').json['raw']['line']
+        self.assertEqual(line['reason'], 'valid')
+        self.assertEqual(line['center_channel'], 3.5)
+        self.now[0] += .02
+        self.lab.feed('[OBS],2,1040,0,124,124,1040,1500,1500,1200,1800')
+        line = self.client.get('/vehicle-lab/status').json['raw']['line']
+        self.assertEqual(line['reason'], 'too_wide')
+
     def test_encoder_capture_requires_current_observation_epoch_and_fresh_count(self):
         self.lab.owned = True
         self.lab.feed('[LAB],1000,1,0',10.)

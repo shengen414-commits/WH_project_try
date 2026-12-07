@@ -71,6 +71,21 @@ class GroundBandTests(unittest.TestCase):
         self.assertIn('ground_search_hull', result)
         self.assertLess(result['near_error_norm'], -.15)
 
+    def test_independent_auto_width_keeps_the_near_limit_and_looks_further_ahead(self):
+        cal = {**calibration(), 'image_hull': [[260,150],[380,150],[380,370],[260,370]]}
+        floor, _, y = floor_frame()
+        image = np.where(np.abs(y-.008)<.025, floor-13, floor).astype(np.uint8)
+        strict = GroundBandDetector(DetectorConfig(), cal)
+        extended = GroundBandDetector(DetectorConfig(), cal, extend_search=True)
+        a = strict.detect(image)[0]
+        b = extended.detect(image)[0]
+        self.assertTrue(a['valid'], a['reason'])
+        self.assertTrue(b['valid'], b['reason'])
+        self.assertAlmostEqual(extended.x[0], strict.x[0])
+        self.assertGreater(extended.x[-1] - strict.x[-1], .28)
+        self.assertLess(b['lookahead_xy'][1], a['lookahead_xy'][1]-70)
+        self.assertEqual(a['ground_width_mm'], b['ground_width_mm'])
+
     def test_fusion_band_publishes_calibrated_observation_and_clears_it_on_loss(self):
         settings = {'detector_mode':'ground_band', 'tape_width_mm':50}
         floor, _, y = floor_frame()

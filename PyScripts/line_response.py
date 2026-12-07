@@ -73,14 +73,14 @@ class LineResponse:
             except ValueError:
                 return False
             hits = [i for i in range(8) if mask & (1<<i)]
-            valid = len(hits) in (1,2,3) and hits[-1]-hits[0]+1 == len(hits)
-            center = sum(hits)/len(hits) if valid else None
             contiguous = bool(hits) and hits[-1]-hits[0]+1 == len(hits)
+            valid = contiguous and len(hits) <= 4
+            center = sum(hits)/len(hits) if valid else None
             reason = 'valid' if valid else 'waiting' if not hits else 'all_active' if len(hits)==8 else 'multiple_segments' if not contiguous else 'too_wide'
             with self.lock:
                 self.probes = {'mask':mask,'raw_mask':raw,'center_channel':center,'valid':valid,'compliant':valid or not hits,'reason':reason,
                                'sequence':sequence,'device_ms':ms,
-                               'side':'center' if valid and mask == 0x18 else 'left' if valid and center<3.5 else 'right' if valid else None}
+                               'side':None if center is None else 'left' if center<3.5 else 'right' if center>3.5 else 'center'}
                 self.received = now
             return True
         return False
