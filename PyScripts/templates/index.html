@@ -184,6 +184,9 @@
                             <label>ROI 上边界比例（越小越靠上）<input name="roi_top" type="number" min=".1" max=".6" step=".01" value=".25" required></label>
                             <label>前视位置比例（越小取点越远）<input name="lookahead" type="number" min=".1" max=".8" step=".01" value=".28" required></label>
                             <label>阈值方法<select name="threshold_mode"><option value="otsu">Otsu自动</option><option value="fixed">固定阈值</option><option value="adaptive">自适应</option></select></label>
+                            <label>中线检测方法<select name="detector_mode"><option value="image">图像逐行检测</option><option value="ground_band">地面暗带匹配（直线）</option></select></label>
+                            <label>暗带实测宽度（mm，0 为自动）<input name="tape_width_mm" type="number" min="0" max="120" step="1" value="0" required></label>
+                            <p>暗带匹配使用左相机地面标定。青色多边形内需同时看见胶带和两侧地面。阈值与图像宽度参数用于逐行检测。</p>
                             <label>最大胶带宽度（画面比例）<input name="max_width" type="number" min=".03" max=".35" step=".01" value=".32" required></label>
                             <label>最低局部对比度（灰度级）<input name="min_contrast" type="number" min="6" max="30" step="1" value="12" required></label>
                             <label>固定阈值<input name="threshold" type="number" min="0" max="255" step="1" value="80" required></label>
@@ -343,7 +346,7 @@
     <script src="{{ url_for('static', filename='js/sync_recording.js') }}?v=timing-5"></script>
     <script src="{{ url_for('static', filename='js/camera_replay.js') }}?v=3-saved-rate"></script>
     <script src="{{ url_for('static', filename='js/manual_steering.js') }}?v=6-fixed-1100-1900"></script>
-    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=camera-far-1"></script>
+    <script src="{{ url_for('static', filename='js/independent_steering.js') }}?v=ground-band-1"></script>
     <script src="{{ url_for('static', filename='js/line_response.js') }}?v=5"></script>
     <script src="{{ url_for('static', filename='js/dashboard_polling.js') }}?v=fusion-record-1"></script>
 </body>

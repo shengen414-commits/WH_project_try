@@ -1,0 +1,75 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from PyScripts.camera_line_detector import DetectorConfig, render_overlay
+from PyScripts.ground_band_detector import GroundBandDetector
+from PyScripts.independent_steering import IndependentSteering
+
+
+def calibration():
+    return {
+        'schema': 1, 'reference': 'rear_axle_x_forward_y_left_m', 'image_size': [640,480],
+        'camera_matrix': [[600,0,320],[0,600,240],[0,0,1]], 'dist_coeffs': [0]*5,
+        'homography': [[0,-.0016,.9],[-.001,0,.32],[0,0,1]],
+        'image_hull': [[126,60],[514,60],[514,370],[126,370]],
+        'validation_max_m': .003, 'latency_ms': None,
+    }
+
+
+def floor_frame():
+    v, u = np.ogrid[:480,:640]
+    floor = 91 + .017 * u + 4 * np.sin(v / 55)
+    return floor, .9-.0016*v, .32-.001*u
+
+
+class GroundBandTests(unittest.TestCase):
+    def test_weak_stripe_with_short_glare_is_detected_and_reprojects_with_correct_sign(self):
+        floor, x, y = floor_frame()
+        band = np.abs(y - (.018 + .12 * (x-.55))) < .025
+        image = np.where(band, floor-6, floor)
+        image[220:243, 265:320] = 170
+        detector = GroundBandDetector(DetectorConfig(), calibration(), 50)
+        result = detector.detect(image.astype(np.uint8))[0]
+        self.assertTrue(result['valid'], result['reason'])
+        self.assertGreater(result['near_error_norm'], 0)
+        self.assertLess(result['lookahead_error_norm'], result['near_error_norm'])
+        self.assertLess(result['image_angle_deg'], 0)
+        self.assertGreater(result['confidence'], .32)
+        self.assertEqual(render_overlay(image.astype(np.uint8), result, detector.config).shape,
+                         (480,640,3))
+
+    def test_bare_floor_thin_seam_and_long_occlusion_do_not_create_a_line(self):
+        floor, x, y = floor_frame()
+        detector = GroundBandDetector(DetectorConfig(), calibration())
+        seam = np.where(np.abs(y) < .002, floor-60, floor)
+        occluded = np.where((np.abs(y) < .025) & ((x < .39) | (x > .71)), floor-15, floor)
+        for image in (floor, seam, occluded):
+            self.assertFalse(detector.detect(image.astype(np.uint8))[0]['valid'])
+
+    def test_two_similar_stripes_are_ambiguous(self):
+        floor, _, y = floor_frame()
+        detector = GroundBandDetector(DetectorConfig(), calibration(), 40)
+        image = np.where((np.abs(y-.065) < .02) | (np.abs(y+.065) < .02), floor-13, floor)
+        result = detector.detect(image.astype(np.uint8))[0]
+        self.assertEqual(result['reason'], 'ambiguous_lines')
+
+    def test_independent_preview_reads_profile_and_rejects_wrong_capture_size(self):
+        floor, _, y = floor_frame()
+        image = np.where(np.abs(y-.025) < .025, floor-10, floor).astype(np.uint8)
+        packets = []
+        with tempfile.TemporaryDirectory() as folder:
+            service = IndependentSteering(Path(folder)/'camera.json', packets.append,
+                lambda:(1, 10., image), clock=lambda:10., autostart=False,
+                fusion_profile=lambda:{'camera':calibration()})
+            service.configure('camera', {**service.settings['camera'], 'detector_mode':'ground_band',
+                                         'tape_width_mm':50, 'confidence_min':.32})
+            observation, _ = service._detect_camera(10.)
+            self.assertTrue(observation.valid, observation.reason)
+            self.assertEqual(packets, [])
+            service.camera=lambda:(2, 10., image[::2, ::2])
+            with self.assertRaisesRegex(ValueError, '分辨率'):
+                service._detect_camera(10.)
+

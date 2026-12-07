@@ -442,6 +442,9 @@ def render_overlay(frame, result, config, control_label="DEMO: no steering outpu
     cv2.rectangle(overlay, xy(roi[:2]), xy(roi[2:]), (120, 160, 160), 1)
     target = round(config.target_x * width)
     cv2.line(overlay, (target, round(roi[1] * sy)), (target, round(roi[3] * sy)), (255, 190, 60), 1)
+    if result.get('ground_hull'):
+        cv2.polylines(overlay,[np.array([xy(p) for p in result['ground_hull']],dtype=np.int32)],
+                      True,(255,190,60),1)
     for point in result["candidates"]:
         cv2.circle(overlay, xy(point), 2, (100, 100, 255), -1)
     if result["valid"]:
@@ -455,6 +458,8 @@ def render_overlay(frame, result, config, control_label="DEMO: no steering outpu
         cv2.circle(overlay, ahead, 7, (255, 100, 255), 2)
         cv2.line(overlay, (target, near[1]), near, (30, 255, 80), 2)
         message = f"near={result['near_error_norm']:+.3f} ahead={result['lookahead_error_norm']:+.3f} angle={result['image_angle_deg']:+.1f}"
+        if result.get('ground_width_mm'):
+            message += f" band={result['ground_width_mm']}mm"
     else:
         message = "INVALID: " + result["reason"]
     cv2.rectangle(overlay, (0, 0), (width, 37), (20, 20, 20), -1)

@@ -12,6 +12,8 @@
         fusion_no_motion:'发出动力后没有测到有效车速'};
     const formats=(value,digits=2)=>typeof value==='number'?value.toFixed(digits):'—';
     const detectionReasons={no_line:'未找到黑胶带',low_confidence:'中线置信度不足',ambiguous_lines:'存在多条候选线',
+        ground_band_missing_calibration:'请先导入左相机地面标定',ground_band_no_match:'标定区域内没有连续的直线暗带',
+        ground_band_width_outside_calibration:'标定区域太窄，无法同时容纳胶带及两侧地面',
         observation_stale:'观测超过有效期（相机500ms，IMU150ms）',roi_too_short:'当前图像的ROI高度不足以采样',no_consistent_path:'近端或前视区域缺少连续可靠的胶带路径',insufficient_straight_support:'有效直线点不足',poor_fit:'中线拟合不可靠',no_far_support:'前视区域没有有效中线'};
     const zeroReasons={idle:'等待IMU初始化',collecting:'收集稳定样本',complete:'标定完成',
         sample_gap:'采样间断，重新采集',gyro_out_of_range:'原始角速度过大，重新采集',
@@ -133,7 +135,8 @@
     }
     function settings(source){
         const form=el(`independent-${source}-form`);if(!form.reportValidity())throw new Error('请检查参数范围');
-        return Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,key==='threshold_mode'?value:Number(value)]));
+        return Object.fromEntries([...new FormData(form)].map(([key,value])=>
+            [key, key==='threshold_mode'||key==='detector_mode' ? value : Number(value)]));
     }
     async function execute(source,start){
         if(busy)return;

@@ -1,0 +1,173 @@
+"""Match a straight dark stripe of constant ground width in a calibrated image."""
+import math
+
+import cv2
+import numpy as np
+
+try:
+    from .camera_line_detector import empty_result, to_gray
+    from .vehicle_state.vision import validate_camera
+except ImportError:
+    from camera_line_detector import empty_result, to_gray
+    from vehicle_state.vision import validate_camera
+
+
+class GroundBandDetector:
+    STEP = .004
+
+    def __init__(self, config, calibration, tape_width_mm=0):
+        self.config = config
+        self.image_size = None
+        if calibration is None:
+            return
+        calibration = validate_camera(calibration)
+        self.image_size = calibration['image_size']
+        self.k = np.array(calibration['camera_matrix'], dtype=np.float64)
+        self.distortion = np.array(calibration['dist_coeffs'], dtype=np.float64)
+        self.inverse = np.linalg.inv(calibration['homography'])
+        self.inverse_k = np.linalg.inv(self.k)
+        self.hull = cv2.perspectiveTransform(
+            np.array(calibration['image_hull'], dtype=np.float64).reshape(-1, 1, 2),
+            np.array(calibration['homography'], dtype=np.float64))[:, 0]
+        lower, upper = self.hull.min(axis=0), self.hull.max(axis=0)
+        if (not np.isfinite(self.hull).all() or lower[0] < 0 or upper[0] > 4 or
+                max(abs(lower[1]), abs(upper[1])) > 1 or
+                upper[0] - lower[0] < .15 or upper[0] - lower[0] > 1.5):
+            raise ValueError('地面标定范围不适合暗带预览')
+        self.x = np.arange(lower[0], upper[0], self.STEP * 2)
+        self.y = np.arange(lower[1], upper[1], self.STEP)
+        if len(self.y) < 8:
+            raise ValueError('地面标定横向范围太窄')
+        xx, yy = np.meshgrid(self.x, self.y, indexing='ij')
+        self.ground = np.stack((xx, yy), axis=-1)
+        ground_polygon = np.rint((self.hull - lower) / [self.STEP * 2, self.STEP]).astype(np.int32)
+        self.valid = np.zeros(xx.shape, dtype=np.uint8)
+        cv2.fillConvexPoly(self.valid, ground_polygon[:, ::-1].copy(), 1)
+        self.valid = cv2.erode(self.valid, np.ones((3, 3), np.uint8),
+                               borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+        self.map_size = None
+        self.reference_x = float(self.x.mean())
+        self.slopes = np.arange(-.56, .57, .04)
+        drift = np.rint(self.slopes[:, None] * (self.x - self.reference_x) / self.STEP).astype(np.int32)
+        self.center_indices = drift[:, None, :] + np.arange(len(self.y), dtype=np.int32)[None, :, None]
+        self.row_indices = np.arange(len(self.x))
+        widths = [tape_width_mm] if tape_width_mm else range(30, 91, 10)
+        self.templates = []
+        for width_mm in widths:
+            half = max(2, round(width_mm / (2000 * self.STEP)))
+            shoulder = max(2, math.ceil(half * .65))
+            margin = half + shoulder
+            if 2 * margin + 1 < len(self.y):
+                self.templates.append((half, shoulder))
+
+    def _pixels(self, ground, size):
+        shape = ground.shape
+        undistorted = cv2.perspectiveTransform(ground.reshape(-1, 1, 2), self.inverse)[:, 0]
+        rays = np.c_[undistorted, np.ones(len(undistorted))] @ self.inverse_k.T
+        pixels = cv2.projectPoints(rays, np.zeros(3), np.zeros(3), self.k, self.distortion)[0]
+        pixels = (pixels.reshape(shape) + .5) * (np.array(size) / self.image_size) - .5
+        return pixels
+
+    def _scores(self, gray):
+        size = list(gray.shape[::-1])
+        if self.map_size != size:
+            pixels = self._pixels(self.ground, size).astype(np.float32)
+            self.map_x, self.map_y = pixels[:, :, 0].copy(), pixels[:, :, 1].copy()
+            x, y = self.map_x, self.map_y
+            self.inside = self.valid & (x >= 1) & (x < size[0]-2) & (y >= 1) & (y < size[1]-2)
+            self.map_size = size
+        view = cv2.remap(gray, self.map_x, self.map_y, cv2.INTER_LINEAR).astype(np.float32)
+        if not self.inside.any():
+            return []
+        # Clip only the bright tail, so isolated reflections cannot supply both shoulders.
+        cap = np.percentile(view[self.inside], 90) + 12
+        view = np.minimum(view, cap)
+        sums = np.pad(view.cumsum(axis=1), ((0, 0), (1, 0)))
+        counts = np.pad(self.inside.cumsum(axis=1), ((0, 0), (1, 0)))
+        fits = []
+        for half, shoulder in self.templates:
+            margin = half + shoulder
+            centers = np.arange(margin, len(self.y) - margin)
+            left, right = centers - half, centers + half + 1
+            center = (sums[:, right] - sums[:, left]) / (2*half + 1)
+            before = (sums[:, left] - sums[:, left-shoulder]) / shoulder
+            after = (sums[:, right+shoulder] - sums[:, right]) / shoulder
+            contrast = np.minimum(before, after) - center
+            # A dark hairline can lower the center average. Also require dark
+            # support just inside both expected tape edges.
+            edge_depth = max(2, half//2)
+            left_inside = (sums[:, left+edge_depth] - sums[:, left]) / edge_depth
+            right_inside = (sums[:, right] - sums[:, right-edge_depth]) / edge_depth
+            edges = np.minimum(before-left_inside, after-right_inside)
+            valid = counts[:, right+shoulder] - counts[:, left-shoulder] == 2*margin + 1
+            indices = np.clip(self.center_indices-margin, 0, len(centers)-1)
+            usable = valid[self.row_indices, indices] & (self.center_indices >= margin) & (
+                self.center_indices < len(self.y)-margin)
+            values = contrast[self.row_indices, indices]
+            support = usable & (values >= 1.5) & (edges[self.row_indices, indices] >= .8)
+            count = usable.sum(axis=-1)
+            votes = support.sum(axis=-1)
+            fits_ok = (count >= max(20, len(self.x)*.55)) & (votes >= count*.60)
+            # Require evidence in the near and far portions of the calibrated patch.
+            third = max(1, len(self.x)//3)
+            fits_ok &= (support[:, :, :third].sum(axis=-1) >= 3) & (
+                support[:, :, -third:].sum(axis=-1) >= 3)
+            score = np.where(support, np.clip(values, 0, 14), np.where(usable, -2, 0)).sum(axis=-1) / len(self.x)
+            score[~fits_ok] = -np.inf
+            # Keep separated local peaks so neighboring bins do not hide a second stripe.
+            for _ in range(5):
+                i, j = np.unravel_index(np.argmax(score), score.shape)
+                rank = float(score[i, j])
+                if rank < 2:
+                    break
+                fits.append((rank, int(votes[i, j]), i, j, half, support[i, j]))
+                score[max(0, i-2):i+3, max(0, j-3):j+4] = -np.inf
+        return fits
+
+    def detect(self, frame):
+        gray = to_gray(frame)
+        h, w = gray.shape
+        result = empty_result('ground_band_missing_calibration', w, h)
+        result['roi'] = [0, round(h*self.config.roi_top), w-1, h-1]
+        if self.image_size is None:
+            return result, None, gray
+        polygon = self._pixels(self.hull, [w, h])
+        bounds = np.clip(np.r_[polygon.min(axis=0), polygon.max(axis=0)], 0, [w-1,h-1,w-1,h-1])
+        result.update(reason='ground_band_no_match', ground_hull=polygon.tolist(), roi=bounds.tolist())
+        if not self.templates:
+            result['reason'] = 'ground_band_width_outside_calibration'
+            return result, None, gray
+        fits = self._scores(gray)
+        if not fits:
+            return result, None, gray
+        fits.sort(key=lambda v: v[0], reverse=True)
+        score, votes, i, j, half, support = fits[0]
+        observed_x = self.x[support]
+        near, far = observed_x[0], observed_x[-1]
+        def line_y(index, center, x):
+            return self.y[center] + self.slopes[index]*(x-self.reference_x)
+
+        endpoints = line_y(i, j, np.array([near, far]))
+        for other_score, _, k, l, _, _ in fits[1:]:
+            if other_score < score*.80:
+                break
+            other = line_y(k, l, np.array([near, far]))
+            if np.max(np.abs(other-endpoints)) > max(.024, half*self.STEP):
+                result['reason'] = 'ambiguous_lines'
+                return result, None, gray
+        if far-near < .15:
+            return result, None, gray
+        xx = np.linspace(near, far, 24)
+        line = self._pixels(np.c_[xx, line_y(i, j, xx)], [w,h])
+        target_x = near + (far-near)*(1-self.config.lookahead)
+        ahead = self._pixels(np.array([[target_x, line_y(i, j, target_x)]]), [w,h])[0]
+        angle = math.degrees(math.atan2(ahead[0]-line[0, 0], line[0, 1]-ahead[1]))
+        target = self.config.target_x*w
+        coverage = votes/len(self.x)
+        result.update(valid=True, reason='ok', model='ground_band',
+                      confidence=min(.95, coverage*(.42 + .58*min(1., score/8))),
+                      near_error_px=float(line[0, 0]-target), near_error_norm=float((line[0, 0]-target)/(w/2)),
+                      lookahead_error_norm=float((ahead[0]-target)/(w/2)), image_angle_deg=angle,
+                      near_xy=line[0].tolist(), lookahead_xy=ahead.tolist(), centerline=line.tolist(),
+                      points=[], coverage=coverage, ground_width_mm=round(2*half*self.STEP*1000))
+        return result, None, gray

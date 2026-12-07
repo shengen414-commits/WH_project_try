@@ -25,7 +25,8 @@ except ImportError:
 DEFAULTS={
     'imu':{'kp':4.,'kd':.5,'deadband':1.,'max_us':370,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850},
     'camera':{'kp':200.,'kd':.5,'deadband':.03,'max_us':370,'low_us':1130,'high_us':1850,'slew_us_s':400,'direction':1,
-              'max_width':.32,'min_contrast':12,'confidence_min':.65,'target_x':.5,'roi_top':.25,'lookahead':.28,'threshold_mode':'otsu','threshold':80},
+              'max_width':.32,'min_contrast':12,'confidence_min':.65,'target_x':.5,'roi_top':.25,'lookahead':.28,'threshold_mode':'otsu','threshold':80,
+              'detector_mode':'image','tape_width_mm':0},
     'fusion':{'max_us':140,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850,'roi_top':.35}}
 
 
@@ -44,6 +45,11 @@ def validate_settings(source,data):
                 not 1100<=data['low_us']<1500<data['high_us']<=1900):
             raise ValueError('独立转向输出范围需位于1100～1900μs内，且下限<1500<上限')
     if source=='camera':
+        if data['detector_mode'] not in ('image','ground_band'):
+            raise ValueError('相机中线检测方法无效')
+        width = data['tape_width_mm']
+        if type(width) is not int or width != 0 and not 25 <= width <= 120:
+            raise ValueError('胶带实测宽度需为 25～120 mm，0 为自动')
         if type(data['min_contrast']) is not int or not 6 <= data['min_contrast'] <= 30:
             raise ValueError('最低局部对比度需为 6～30 的整数')
         for key,lo,hi in [('max_width',.03,.35),('confidence_min',.3,.99),('target_x',.1,.9),('roi_top',.1,.6),('lookahead',.1,.8)]:
@@ -95,6 +101,8 @@ class IndependentSteering:
                 camera=profiles['camera']
                 camera.setdefault('max_width',.32)
                 camera.setdefault('min_contrast',DEFAULTS['camera']['min_contrast'])
+                camera.setdefault('detector_mode',DEFAULTS['camera']['detector_mode'])
+                camera.setdefault('tape_width_mm',DEFAULTS['camera']['tape_width_mm'])
                 fusion_roi=(camera.get('roi_top') if saved['schema']<5 else
                             profiles['fusion'].get('roi_top',DEFAULTS['fusion']['roi_top']))
                 if type(fusion_roi) not in (int,float) or not .1<=fusion_roi<=.6:
@@ -217,9 +225,9 @@ class IndependentSteering:
 
     def configure(self,source,data):
         with self.lock:
-            if source=='camera' and isinstance(data,dict) and 'min_contrast' not in data:
+            if source=='camera' and isinstance(data,dict):
                 # Older Dashboard clients omitted this field when saving other parameters.
-                data = {**data, 'min_contrast': self.settings['camera']['min_contrast']}
+                data = {**{k:self.settings['camera'][k] for k in ('min_contrast','detector_mode','tape_width_mm')}, **data}
             candidate=validate_settings(source,data)
             if self.owned:raise ValueError('先关闭独立转向，再修改参数')
             profiles=copy.deepcopy(self.settings);profiles[source]=candidate
@@ -501,14 +509,25 @@ class IndependentSteering:
         sequence,read_at,image=frame
         if sequence==self.last_frame:return None
         self.last_frame=sequence;p=self.settings['camera']
-        signature=tuple(p[key] for key in ('roi_top','target_x','lookahead','threshold_mode','threshold','max_width','min_contrast'))
+        ground_mode = p['detector_mode'] == 'ground_band'
+        calibration = self.fusion_profile().get('camera') if ground_mode and self.fusion_profile else None
+        if calibration is not None and list(image.shape[1::-1]) != calibration['image_size']:
+            raise ValueError('暗带检测要求当前图像分辨率与左相机标定一致')
+        signature=tuple(p[key] for key in ('roi_top','target_x','lookahead','threshold_mode','threshold','max_width',
+                                            'min_contrast','detector_mode','tape_width_mm')) + (calibration,)
         if self.detector is None or signature!=self.detector_signature:
             # At low contrast, a thin brick joint is easily mistaken for tape.
             min_width = .025 if p['min_contrast'] < DEFAULTS['camera']['min_contrast'] else DetectorConfig.min_width
-            self.detector=BlackTapeDetector(DetectorConfig(
+            config=DetectorConfig(
                 roi_top=p['roi_top'], target_x=p['target_x'], lookahead=p['lookahead'],
                 threshold_mode=p['threshold_mode'], threshold=p['threshold'],
-                min_width=min_width, max_width=p['max_width'], min_contrast=p['min_contrast']))
+                min_width=min_width, max_width=p['max_width'], min_contrast=p['min_contrast'])
+            if ground_mode:
+                try:from .ground_band_detector import GroundBandDetector
+                except ImportError:from ground_band_detector import GroundBandDetector
+                self.detector=GroundBandDetector(config,calibration,p['tape_width_mm'])
+            else:
+                self.detector=BlackTapeDetector(config)
             self.detector_signature=signature
         input_age=max(0,(self.clock()-read_at)*1000)
         resize_start=timing.perf_counter()
