@@ -4,11 +4,6 @@ LinePosition estimateLinePosition(const LineSensorFrame& frame) {
     LinePosition position = {LinePositionStatus::Lost, 0, 3.5f, frame.lineMask, 0,
                              frame.sequence, frame.timeMs};
     if (!frame.lineMask) return position;
-    if (frame.lineMask == 0xff) {
-        position.status = LinePositionStatus::AllActive;
-        position.activeCount = 8;
-        return position;
-    }
     int segments = 0, sum = 0;
     bool previous = false;
     for (uint8_t channel = 0; channel < 8; ++channel) {
@@ -19,6 +14,10 @@ LinePosition estimateLinePosition(const LineSensorFrame& frame) {
             if (!previous) ++segments;
         }
         previous = active;
+    }
+    if (frame.lineMask == LineSensorConfig::ENABLED_LINE_MASK || frame.lineMask == 0xff) {
+        position.status = LinePositionStatus::AllActive;
+        return position;
     }
     if (segments != 1) {
         position.status = LinePositionStatus::MultipleSegments;

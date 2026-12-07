@@ -69,10 +69,11 @@ class VehicleLabWebTests(unittest.TestCase):
         self.lab.owned = True
         self.lab.feed('[LAB],1000,1,0',10.)
         self.now[0] = 10.02
-        self.lab.feed('[OBS],1,1020,0,60,60,1020,1500,1500,1200,1800')
+        self.lab.feed('[OBS],1,1020,0,188,60,1020,1500,1500,1200,1800')
         line = self.client.get('/vehicle-lab/status').json['raw']['line']
         self.assertEqual(line['reason'], 'valid')
         self.assertEqual(line['center_channel'], 3.5)
+        self.assertEqual(line['raw_mask'], 188)
         self.now[0] += .02
         self.lab.feed('[OBS],2,1040,0,124,124,1040,1500,1500,1200,1800')
         line = self.client.get('/vehicle-lab/status').json['raw']['line']

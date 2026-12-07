@@ -50,7 +50,7 @@ void selectChannel(uint8_t value) {
 uint8_t filterLineHits(uint8_t hits, uint32_t nowUs) {
     const bool freshHistory = haveFilterHistory &&
         uint32_t(nowUs - previousScanAtUs) <= 2 * LineSensorConfig::SCAN_INTERVAL_US;
-    if (hits == 0xff) {
+    if (hits == LineSensorConfig::ENABLED_LINE_MASK) {
         const bool repeated = haveSaturation &&
             uint32_t(nowUs - lastSaturationAtUs) <= 3 * LineSensorConfig::SCAN_INTERVAL_US;
         haveSaturation = true;
@@ -121,7 +121,7 @@ void updateLineSensor() {
         return;
     }
     const uint8_t hits = LineSensorConfig::LINE_LEVEL == HIGH ? pendingMask : uint8_t(~pendingMask);
-    const uint8_t filteredHits = filterLineHits(hits, now);
+    const uint8_t filteredHits = filterLineHits(hits & LineSensorConfig::ENABLED_LINE_MASK, now);
     latest = {nextSequence++, uint32_t(millis()), pendingMask, filteredHits};
     frameReady = true;
     scanning = false;

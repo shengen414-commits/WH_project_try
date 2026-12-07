@@ -13,6 +13,7 @@ constexpr uint32_t SCAN_INTERVAL_US = 10000;
 // The recorded single-tape sweep had sparse HIGH bits. Keep raw bits available
 // for installation checks; set LOW here only if a new raw-level test confirms it.
 constexpr uint8_t LINE_LEVEL = HIGH;
+constexpr uint8_t ENABLED_LINE_MASK = 0x7f; // CH8 is still sampled for diagnostics.
 }
 
 struct LineSensorFrame {

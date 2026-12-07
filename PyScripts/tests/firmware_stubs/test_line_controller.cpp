@@ -119,10 +119,10 @@ int main() {
     const auto left = scan(1);
     assert(left.rawMask == 1 && left.lineMask == 1);
     assert(basic.compute(-estimateLinePosition(left).normalizedError, context, output) && output == 40);
-    assert(scan(128).lineMask == 1);
-    const auto right = scan(128);
+    assert(scan(64).lineMask == 1);
+    const auto right = scan(64);
     assert(basic.compute(-estimateLinePosition(right).normalizedError, context, output) && output == -40);
-    assert(scan(0).lineMask == 128);
+    assert(scan(0).lineMask == 64);
     assert(!estimateLinePosition(scan(0)).valid());
     assert(scan(1).lineMask == 0); // One isolated hit on a bare floor.
     assert(scan(0).lineMask == 0);
@@ -130,20 +130,20 @@ int main() {
     assert(scan(0x18).lineMask == 0x18);
     assert(scan(0x3e).lineMask == 0x18); // Isolated extra hits are dropped.
     assert(estimateLinePosition(scan(0x3e)).status == LinePositionStatus::TooWide);
-    assert(estimateLinePosition(scan(0x81)).status == LinePositionStatus::TooWide);
-    assert(estimateLinePosition(scan(0x81)).status == LinePositionStatus::MultipleSegments);
-    assert(scan(0xff).lineMask == 0xff); // No valid line before saturation.
+    assert(estimateLinePosition(scan(0x41)).status == LinePositionStatus::TooWide);
+    assert(estimateLinePosition(scan(0x41)).status == LinePositionStatus::MultipleSegments);
+    assert(estimateLinePosition(scan(0x7f)).status == LinePositionStatus::AllActive);
     assert(scan(0x18).lineMask == 0x18);
     clockUs += 3 * LineSensorConfig::SCAN_INTERVAL_US;
     assert(scan(0x18).lineMask == 0x18);
     const auto seam = scan(0xff);
     assert(seam.rawMask == 0xff && seam.lineMask == 0x18);
     assert(scan(0x30).lineMask == 0x30);
-    assert(scan(0xff).lineMask == 0xff); // Repeated saturation, even with a good scan between.
+    assert(scan(0x7f).lineMask == 0x7f); // Repeated saturation with CH8 low behaves the same.
     clockUs += 3 * LineSensorConfig::SCAN_INTERVAL_US;
     assert(scan(0x18).lineMask == 0x18);
     assert(scan(0xff).lineMask == 0x18);
-    assert(scan(0xff).lineMask == 0xff); // Sustained saturation fails on the second scan.
+    assert(scan(0xff).lineMask == 0x7f); // Sustained saturation fails on the second scan.
     clockUs += 3 * LineSensorConfig::SCAN_INTERVAL_US;
     assert(scan(0x18).lineMask == 0x18);
     assert(scan(0xff).lineMask == 0x18);
@@ -151,8 +151,18 @@ int main() {
     assert(scan(0x18).lineMask == 0);
     assert(scan(0x18).lineMask == 0x18);
     clockUs += 3 * LineSensorConfig::SCAN_INTERVAL_US;
-    assert(scan(0xff).lineMask == 0xff); // Stale tracking cannot justify a hold.
+    assert(scan(0xff).lineMask == 0x7f); // Stale tracking cannot justify a hold.
     assert(scan(0x18).lineMask == 0x18);
     clockUs += 3 * LineSensorConfig::SCAN_INTERVAL_US;
     assert(scan(0).lineMask == 0); // No stale votes after a sampling gap.
+    const auto noise = scan(0x80);
+    assert(noise.rawMask == 0x80 && noise.lineMask == 0);
+    assert(scan(0x80).lineMask == 0);
+    assert(scan(0x3c).lineMask == 0);
+    assert(scan(0x3c).lineMask == 0x3c);
+    for (uint8_t raw : {0xbc, 0x3c, 0xbc, 0xbc, 0x3c}) {
+        const auto wide = scan(raw);
+        assert(wide.rawMask == raw && wide.lineMask == 0x3c);
+        assert(estimateLinePosition(wide).normalizedError == 0);
+    }
 }

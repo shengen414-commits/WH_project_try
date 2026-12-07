@@ -76,7 +76,7 @@ class LineResponse:
             contiguous = bool(hits) and hits[-1]-hits[0]+1 == len(hits)
             valid = contiguous and len(hits) <= 4
             center = sum(hits)/len(hits) if valid else None
-            reason = 'valid' if valid else 'waiting' if not hits else 'all_active' if len(hits)==8 else 'multiple_segments' if not contiguous else 'too_wide'
+            reason = 'valid' if valid else 'waiting' if not hits else 'all_active' if mask in (0x7f,0xff) else 'multiple_segments' if not contiguous else 'too_wide'
             with self.lock:
                 self.probes = {'mask':mask,'raw_mask':raw,'center_channel':center,'valid':valid,'compliant':valid or not hits,'reason':reason,
                                'sequence':sequence,'device_ms':ms,
