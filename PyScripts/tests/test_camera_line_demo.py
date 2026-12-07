@@ -78,6 +78,28 @@ class CameraDetectorTests(unittest.TestCase):
         self.assertTrue(result["valid"], result["reason"])
         self.assertGreater(result["near_error_norm"], 0)
 
+    def test_static_tape_center_stays_stable_with_glare_and_brightness_changes(self):
+        detector = BlackTapeDetector(DetectorConfig(work_width=256, roi_top=.25, lookahead=.28))
+        y, x = np.ogrid[:480, :640]
+        offset = x - (230 - (y - 120) * .16)
+        centers = []
+        headings = []
+        for light in (0, 4, 8, 12):
+            floor = 123 + light + .02 * x + 3 * np.sin(y / 13)
+            frame = np.where(np.abs(offset) < 28, 49 + light, floor)
+            frame += np.random.default_rng(light).normal(0, 2, frame.shape)
+            frame = np.where((np.abs(offset - 1) < 9.5) & (y > 120) & (y < 450),
+                             190 + light, frame)
+            frame[254:276] = floor[254:276]
+            result, _, _ = detector.detect(frame.astype(np.uint8))
+            self.assertTrue(result["valid"], result["reason"])
+            self.assertGreater(result["confidence"], .32)
+            centers.append(result["near_error_norm"])
+            headings.append(result["image_angle_deg"])
+        self.assertLess(max(abs(center + .447) for center in centers), .02)
+        self.assertLess(np.ptp(centers), .015)
+        self.assertLess(np.ptp(headings), 2)
+
     def test_gray_and_bgr_same_result(self):
         frame = tape_image(350, 300)
         gray, _, _ = BlackTapeDetector().detect(frame)

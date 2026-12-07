@@ -116,6 +116,47 @@ def small_polyfit(x, y, degree, w=None):
     return np.array([a,b-2*a*mean_x,mean_y-a*mean_square-b*mean_x+a*mean_x*mean_x])
 
 
+def paired_dark_edges(profile, minimum_width, maximum_width, minimum_contrast):
+    """Find bounded dark stripes from opposite edges, tolerating small bright holes."""
+    gradient = np.diff(profile)
+    # Keep only the strongest local peak per small neighborhood and cap both edge lists.
+    def peaks(strength):
+        indices = np.flatnonzero((strength >= minimum_contrast * .5) &
+                                 (strength > np.r_[0, strength[:-1]]) &
+                                 (strength >= np.r_[strength[1:], 0]))
+        return indices[np.argsort(strength[indices])[-8:]] + 1
+
+    starts, ends = peaks(-gradient), peaks(gradient)
+    widths = ends[None, :] - starts[:, None]
+    for i, j in zip(*np.where((widths >= minimum_width) & (widths <= maximum_width))):
+        start, end, width = starts[i], ends[j], widths[i, j]
+        padding = max(3, width // 2)
+        before = profile[max(0, start - padding):start]
+        after = profile[end:end + padding]
+        if min(len(before), len(after)) < 2:
+            continue
+        shoulders = float(before.mean()), float(after.mean())
+        outside = min(shoulders)
+        interior = profile[start:end]
+        dark = interior <= outside - minimum_contrast
+        if int(dark.sum()) * 5 < 3 * width:
+            continue
+        # Require dark support at both ends; two independent shadows can't be
+        # joined across a wide interior break just by excluding its bright pixels.
+        margin = max(1, width // 3)
+        if not dark[:margin].any() or not dark[-margin:].any():
+            continue
+        dark_indices = np.flatnonzero(dark)
+        gaps = np.flatnonzero(np.diff(dark_indices) > 1)
+        if len(gaps):
+            # Only bridge a highlight brighter than both surroundings. An
+            # ordinary floor-colored gap may separate two different stripes.
+            if any(not np.any(interior[dark_indices[k]+1:dark_indices[k+1]] >=
+                              max(shoulders) + minimum_contrast * .5) for k in gaps):
+                continue
+        yield start, end, outside - float(interior[dark].mean()), bool(len(gaps))
+
+
 class BlackTapeDetector:
     def __init__(self, config=None):
         self.config = (config or DetectorConfig()).validate()
@@ -284,7 +325,7 @@ class BlackTapeDetector:
             kernel_width = 2*max(2, round(cfg.max_width*width))+1
             local = cv2.morphologyEx(crop, cv2.MORPH_BLACKHAT, np.ones((1,kernel_width),np.uint8))
             local_mask = np.uint8(local >= cfg.min_contrast)*255
-            masks.append(local_mask); methods.extend(['local_contrast','row_otsu'])
+            masks.append(local_mask); methods.extend(['local_contrast','row_otsu','paired_edges'])
         full_mask = np.zeros_like(gray)
         full_mask[top:bottom, left:right] = np.maximum.reduce(masks)
         result = empty_result("no_line", width, height)
@@ -296,6 +337,7 @@ class BlackTapeDetector:
             result['reason'] = 'roi_too_short'
             return result, full_mask, gray
         minimum_width, maximum_width = max(2, round(cfg.min_width * width)), round(cfg.max_width * width)
+        gap_kernel = np.ones((1, max(3, round(width*.02) | 1)), np.uint8)
         for band, y in enumerate(centers_y):
             relative_y = y - top
             profile = crop[max(0, relative_y - 2):relative_y + 3].mean(axis=0)
@@ -310,9 +352,8 @@ class BlackTapeDetector:
             for occupied in occupied_sets:
                 # Join only small internal bright defects (glare/seams); preserve
                 # larger separations between distinct tape paths.
-                gap_kernel = max(3, round(width*.02) | 1)
                 occupied = cv2.morphologyEx(np.uint8(occupied).reshape(1,-1),cv2.MORPH_CLOSE,
-                                           np.ones((1,gap_kernel),np.uint8)).ravel() > 0
+                                           gap_kernel).ravel() > 0
                 transitions = np.diff(np.r_[False, occupied, False].astype(np.int8))
                 starts, ends = np.flatnonzero(transitions == 1), np.flatnonzero(transitions == -1)
                 for start, end in zip(starts, ends):
@@ -329,6 +370,20 @@ class BlackTapeDetector:
                     if contrast < cfg.min_contrast:
                         continue
                     found.append((left + (start + end - 1) / 2, float(y), band, contrast, tape_width))
+            if cfg.threshold_mode == 'otsu':
+                had_threshold_candidates = bool(found)
+                for start, end, contrast, bridged in paired_dark_edges(
+                    profile, minimum_width, maximum_width, cfg.min_contrast
+                ):
+                    if bridged:
+                        # Replace partial detections inside the same recovered tape.
+                        found = [p for p in found if not (
+                            p[4] < end - start - 1 and
+                            p[0] - (p[4] - 1)/2 >= left + start - 1 and
+                            p[0] + (p[4] - 1)/2 <= left + end
+                        )]
+                    if bridged or not had_threshold_candidates:
+                        found.append((left + (start + end - 1) / 2, float(y), band, contrast, end - start))
             # Bound work on cluttered floors; keep the highest-contrast candidates.
             merged = []
             for point in sorted(found, key=lambda p:p[3], reverse=True):
