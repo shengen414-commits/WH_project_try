@@ -25,7 +25,7 @@ except ImportError:
 DEFAULTS={
     'imu':{'kp':4.,'kd':.5,'deadband':1.,'max_us':370,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850},
     'camera':{'kp':200.,'kd':.5,'deadband':.03,'max_us':370,'low_us':1130,'high_us':1850,'slew_us_s':400,'direction':1,
-              'max_width':.32,'confidence_min':.65,'target_x':.5,'roi_top':.25,'lookahead':.28,'threshold_mode':'otsu','threshold':80},
+              'max_width':.32,'min_contrast':12,'confidence_min':.65,'target_x':.5,'roi_top':.25,'lookahead':.28,'threshold_mode':'otsu','threshold':80},
     'fusion':{'max_us':140,'slew_us_s':400,'direction':1,'low_us':1130,'high_us':1850,'roi_top':.35}}
 
 
@@ -44,6 +44,8 @@ def validate_settings(source,data):
                 not 1100<=data['low_us']<1500<data['high_us']<=1900):
             raise ValueError('独立转向输出范围需位于1100～1900μs内，且下限<1500<上限')
     if source=='camera':
+        if type(data['min_contrast']) is not int or not 6 <= data['min_contrast'] <= 30:
+            raise ValueError('最低局部对比度需为 6～30 的整数')
         for key,lo,hi in [('max_width',.03,.35),('confidence_min',.3,.99),('target_x',.1,.9),('roi_top',.1,.6),('lookahead',.1,.8)]:
             if type(data[key]) not in (int,float) or not math.isfinite(data[key]) or not lo<=data[key]<=hi:
                 raise ValueError(f'{key} 超出 {lo}～{hi}')
@@ -92,6 +94,7 @@ class IndependentSteering:
                     profiles['camera'].update(max_us=370,low_us=1130,high_us=1850)
                 camera=profiles['camera']
                 camera.setdefault('max_width',.32)
+                camera.setdefault('min_contrast',DEFAULTS['camera']['min_contrast'])
                 fusion_roi=(camera.get('roi_top') if saved['schema']<5 else
                             profiles['fusion'].get('roi_top',DEFAULTS['fusion']['roi_top']))
                 if type(fusion_roi) not in (int,float) or not .1<=fusion_roi<=.6:
@@ -213,8 +216,11 @@ class IndependentSteering:
             threading.Thread(target=vision.close,name='fusion-vision-stop',daemon=True).start()
 
     def configure(self,source,data):
-        candidate=validate_settings(source,data)
         with self.lock:
+            if source=='camera' and isinstance(data,dict) and 'min_contrast' not in data:
+                # Older Dashboard clients omitted this field when saving other parameters.
+                data = {**data, 'min_contrast': self.settings['camera']['min_contrast']}
+            candidate=validate_settings(source,data)
             if self.owned:raise ValueError('先关闭独立转向，再修改参数')
             profiles=copy.deepcopy(self.settings);profiles[source]=candidate
             self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -495,10 +501,15 @@ class IndependentSteering:
         sequence,read_at,image=frame
         if sequence==self.last_frame:return None
         self.last_frame=sequence;p=self.settings['camera']
-        signature=tuple(p[key] for key in ('roi_top','target_x','lookahead','threshold_mode','threshold','max_width'))
+        signature=tuple(p[key] for key in ('roi_top','target_x','lookahead','threshold_mode','threshold','max_width','min_contrast'))
         if self.detector is None or signature!=self.detector_signature:
+            # At low contrast, a thin brick joint is easily mistaken for tape.
+            min_width = .025 if p['min_contrast'] < DEFAULTS['camera']['min_contrast'] else DetectorConfig.min_width
+            self.detector=BlackTapeDetector(DetectorConfig(
+                roi_top=p['roi_top'], target_x=p['target_x'], lookahead=p['lookahead'],
+                threshold_mode=p['threshold_mode'], threshold=p['threshold'],
+                min_width=min_width, max_width=p['max_width'], min_contrast=p['min_contrast']))
             self.detector_signature=signature
-            self.detector=BlackTapeDetector(DetectorConfig(roi_top=p['roi_top'],target_x=p['target_x'],lookahead=p['lookahead'],threshold_mode=p['threshold_mode'],threshold=p['threshold'],max_width=p['max_width']))
         input_age=max(0,(self.clock()-read_at)*1000)
         resize_start=timing.perf_counter()
         image=cv2.resize(image,(256,192))

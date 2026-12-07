@@ -47,6 +47,35 @@ class IndependentSteeringTests(unittest.TestCase):
             with self.assertRaises(ValueError):validate_settings('imu',bad)
         with self.assertRaises(ValueError):self.service.start('fusion')
 
+    def test_low_contrast_camera_setting_detects_wide_tape_but_rejects_thin_joint(self):
+        import numpy as np
+
+        image = np.full((192, 256), 77, dtype=np.uint8)
+        image[:, 116:137] = 67
+        self.service.camera = lambda: (1, self.now, image)
+        observation, _ = self.service._detect_camera(self.now)
+        self.assertFalse(observation.valid)
+
+        camera = {**self.service.settings['camera'], 'min_contrast':6, 'confidence_min':.32}
+        self.service.configure('camera', camera)
+        self.service.camera = lambda: (2, self.now, image)
+        observation, _ = self.service._detect_camera(self.now)
+        self.assertTrue(observation.valid, observation.reason)
+        self.assertLess(abs(observation.image_near_offset_norm), .03)
+
+        image.fill(77)
+        image[:, 126:129] = 67
+        self.service.camera = lambda: (3, self.now, image)
+        observation, _ = self.service._detect_camera(self.now)
+        self.assertFalse(observation.valid)
+
+        legacy = dict(camera)
+        del legacy['min_contrast']
+        self.service.configure('camera', legacy)
+        self.assertEqual(self.service.settings['camera']['min_contrast'], 6)
+        with self.assertRaises(ValueError):
+            self.service.configure('camera', {**camera, 'min_contrast': 5})
+
     def test_ack_is_source_session_and_configuration_specific(self):
         self.service.start('camera');sid=self.service.identifier
         self.assertEqual(self.service.phase,'arming')
