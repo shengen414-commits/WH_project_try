@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -6,6 +8,7 @@ import numpy as np
 
 from PyScripts.camera_line_detector import DetectorConfig, render_overlay
 from PyScripts.ground_band_detector import GroundBandDetector
+from PyScripts.fusion_vision import FusionVision
 from PyScripts.independent_steering import IndependentSteering
 
 
@@ -55,6 +58,40 @@ class GroundBandTests(unittest.TestCase):
         image = np.where((np.abs(y-.065) < .02) | (np.abs(y+.065) < .02), floor-13, floor)
         result = detector.detect(image.astype(np.uint8))[0]
         self.assertEqual(result['reason'], 'ambiguous_lines')
+
+    def test_independent_search_can_read_a_stripe_to_the_side_of_calibrated_region(self):
+        cal = {**calibration(), 'image_hull': [[270,60],[370,60],[370,370],[270,370]]}
+        floor, _, y = floor_frame()
+        image = np.where(np.abs(y-.07) < .025, floor-13, floor).astype(np.uint8)
+        strict = GroundBandDetector(DetectorConfig(), cal, 50)
+        extended = GroundBandDetector(DetectorConfig(), cal, 50, extend_search=True)
+        self.assertFalse(strict.detect(image)[0]['valid'])
+        result = extended.detect(image)[0]
+        self.assertTrue(result['valid'], result['reason'])
+        self.assertIn('ground_search_hull', result)
+        self.assertLess(result['near_error_norm'], -.15)
+
+    def test_fusion_band_publishes_calibrated_observation_and_clears_it_on_loss(self):
+        settings = {'detector_mode':'ground_band', 'tape_width_mm':50}
+        floor, _, y = floor_frame()
+        image = np.where(np.abs(y-.025) < .025, floor-13, floor).astype(np.uint8)
+        ready = threading.Event()
+        with self.assertRaisesRegex(ValueError, '曝光至读帧延迟'):
+            FusionVision(lambda:None, calibration(), settings)
+        packet = (1, time.monotonic(), image)
+        vision = FusionVision(lambda:packet, {**calibration(), 'latency_ms':30}, settings,
+                              on_observation=ready.set)
+        self.addCleanup(vision.close)
+        self.assertTrue(ready.wait(1))
+        self.assertEqual(vision.latest.sequence, 1)
+        self.assertAlmostEqual(vision.latest.time_s, packet[1]-.03)
+        self.assertAlmostEqual(vision.latest.lateral_error_m, -.025, delta=.01)
+        packet = (2, time.monotonic(), floor.astype(np.uint8))
+        wait_until = time.monotonic()+1
+        while vision.latest is not None and time.monotonic() < wait_until:
+            time.sleep(.005)
+        self.assertIsNone(vision.latest)
+        self.assertIn('没有连续', vision.error)
 
     def test_independent_preview_reads_profile_and_rejects_wrong_capture_size(self):
         floor, _, y = floor_frame()

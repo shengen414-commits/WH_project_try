@@ -525,7 +525,7 @@ class IndependentSteering:
             if ground_mode:
                 try:from .ground_band_detector import GroundBandDetector
                 except ImportError:from ground_band_detector import GroundBandDetector
-                self.detector=GroundBandDetector(config,calibration,p['tape_width_mm'])
+                self.detector=GroundBandDetector(config,calibration,p['tape_width_mm'],extend_search=True)
             else:
                 self.detector=BlackTapeDetector(config)
             self.detector_signature=signature

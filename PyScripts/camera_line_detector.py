@@ -445,6 +445,9 @@ def render_overlay(frame, result, config, control_label="DEMO: no steering outpu
     if result.get('ground_hull'):
         cv2.polylines(overlay,[np.array([xy(p) for p in result['ground_hull']],dtype=np.int32)],
                       True,(255,190,60),1)
+    if result.get('ground_search_hull'):
+        cv2.polylines(overlay,[np.array([xy(p) for p in result['ground_search_hull']],dtype=np.int32)],
+                      True,(0,175,255),1)
     for point in result["candidates"]:
         cv2.circle(overlay, xy(point), 2, (100, 100, 255), -1)
     if result["valid"]:

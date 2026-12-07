@@ -15,7 +15,7 @@ except ImportError:
 class GroundBandDetector:
     STEP = .004
 
-    def __init__(self, config, calibration, tape_width_mm=0):
+    def __init__(self, config, calibration, tape_width_mm=0, *, extend_search=False):
         self.config = config
         self.image_size = None
         if calibration is None:
@@ -34,6 +34,10 @@ class GroundBandDetector:
                 max(abs(lower[1]), abs(upper[1])) > 1 or
                 upper[0] - lower[0] < .15 or upper[0] - lower[0] > 1.5):
             raise ValueError('地面标定范围不适合暗带预览')
+        longitudinal_margin = .12 if extend_search else 0
+        lateral_margin = .06 if extend_search else 0
+        lower[1] -= lateral_margin
+        upper += [longitudinal_margin, lateral_margin]
         self.x = np.arange(lower[0], upper[0], self.STEP * 2)
         self.y = np.arange(lower[1], upper[1], self.STEP)
         if len(self.y) < 8:
@@ -43,6 +47,15 @@ class GroundBandDetector:
         ground_polygon = np.rint((self.hull - lower) / [self.STEP * 2, self.STEP]).astype(np.int32)
         self.valid = np.zeros(xx.shape, dtype=np.uint8)
         cv2.fillConvexPoly(self.valid, ground_polygon[:, ::-1].copy(), 1)
+        self.search_hull = None
+        if extend_search:
+            dx = round(longitudinal_margin / (self.STEP * 2))
+            dy = round(lateral_margin / self.STEP)
+            self.valid = cv2.dilate(self.valid, np.ones((2*dx+1, 2*dy+1), np.uint8))
+            contours, _ = cv2.findContours(self.valid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if contours:
+                pixels = max(contours, key=cv2.contourArea)[:,0,::-1]
+                self.search_hull = lower + pixels * [self.STEP * 2, self.STEP]
         self.valid = cv2.erode(self.valid, np.ones((3, 3), np.uint8),
                                borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
         self.map_size = None
@@ -100,11 +113,12 @@ class GroundBandDetector:
             right_inside = (sums[:, right] - sums[:, right-edge_depth]) / edge_depth
             edges = np.minimum(before-left_inside, after-right_inside)
             valid = counts[:, right+shoulder] - counts[:, left-shoulder] == 2*margin + 1
+            evidence = np.where(valid & (contrast >= 1.5) & (edges >= .8), contrast, -np.inf)
             indices = np.clip(self.center_indices-margin, 0, len(centers)-1)
             usable = valid[self.row_indices, indices] & (self.center_indices >= margin) & (
                 self.center_indices < len(self.y)-margin)
-            values = contrast[self.row_indices, indices]
-            support = usable & (values >= 1.5) & (edges[self.row_indices, indices] >= .8)
+            values = evidence[self.row_indices, indices]
+            support = usable & np.isfinite(values)
             count = usable.sum(axis=-1)
             votes = support.sum(axis=-1)
             fits_ok = (count >= max(20, len(self.x)*.55)) & (votes >= count*.60)
@@ -120,7 +134,7 @@ class GroundBandDetector:
                 rank = float(score[i, j])
                 if rank < 2:
                     break
-                fits.append((rank, int(votes[i, j]), i, j, half, support[i, j]))
+                fits.append((rank, int(votes[i, j]), i, j, half, support[i, j], evidence, margin))
                 score[max(0, i-2):i+3, max(0, j-3):j+4] = -np.inf
         return fits
 
@@ -132,8 +146,11 @@ class GroundBandDetector:
         if self.image_size is None:
             return result, None, gray
         polygon = self._pixels(self.hull, [w, h])
-        bounds = np.clip(np.r_[polygon.min(axis=0), polygon.max(axis=0)], 0, [w-1,h-1,w-1,h-1])
+        search_polygon = self._pixels(self.search_hull, [w,h]) if self.search_hull is not None else polygon
+        bounds = np.clip(np.r_[search_polygon.min(axis=0), search_polygon.max(axis=0)], 0, [w-1,h-1,w-1,h-1])
         result.update(reason='ground_band_no_match', ground_hull=polygon.tolist(), roi=bounds.tolist())
+        if self.search_hull is not None:
+            result['ground_search_hull'] = search_polygon.tolist()
         if not self.templates:
             result['reason'] = 'ground_band_width_outside_calibration'
             return result, None, gray
@@ -141,14 +158,14 @@ class GroundBandDetector:
         if not fits:
             return result, None, gray
         fits.sort(key=lambda v: v[0], reverse=True)
-        score, votes, i, j, half, support = fits[0]
+        score, votes, i, j, half, support, evidence, margin = fits[0]
         observed_x = self.x[support]
         near, far = observed_x[0], observed_x[-1]
         def line_y(index, center, x):
             return self.y[center] + self.slopes[index]*(x-self.reference_x)
 
         endpoints = line_y(i, j, np.array([near, far]))
-        for other_score, _, k, l, _, _ in fits[1:]:
+        for other_score, _, k, l, *_ in fits[1:]:
             if other_score < score*.80:
                 break
             other = line_y(k, l, np.array([near, far]))
@@ -164,10 +181,21 @@ class GroundBandDetector:
         angle = math.degrees(math.atan2(ahead[0]-line[0, 0], line[0, 1]-ahead[1]))
         target = self.config.target_x*w
         coverage = votes/len(self.x)
+        # Recheck actual row evidence near the winning template. The fusion
+        # adapter receives these measured centers, not points sampled on the fit.
+        rows = np.flatnonzero(support)
+        if len(rows) > 18:
+            rows = rows[np.rint(np.linspace(0, len(rows)-1, 18)).astype(int)]
+        candidates = self.center_indices[i, j, rows, None] + np.arange(-2, 3)
+        columns = np.clip(candidates-margin, 0, evidence.shape[1]-1)
+        strengths = evidence[rows[:, None], columns] - .2*np.abs(np.arange(-2, 3))
+        strengths[(candidates < margin) | (candidates >= len(self.y)-margin)] = -np.inf
+        columns = candidates[np.arange(len(rows)), np.argmax(strengths, axis=1)]
+        points = self._pixels(np.c_[self.x[rows], self.y[columns]], [w,h])
         result.update(valid=True, reason='ok', model='ground_band',
                       confidence=min(.95, coverage*(.42 + .58*min(1., score/8))),
                       near_error_px=float(line[0, 0]-target), near_error_norm=float((line[0, 0]-target)/(w/2)),
                       lookahead_error_norm=float((ahead[0]-target)/(w/2)), image_angle_deg=angle,
                       near_xy=line[0].tolist(), lookahead_xy=ahead.tolist(), centerline=line.tolist(),
-                      points=[], coverage=coverage, ground_width_mm=round(2*half*self.STEP*1000))
+                      points=points.tolist(), coverage=coverage, ground_width_mm=round(2*half*self.STEP*1000))
         return result, None, gray

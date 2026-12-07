@@ -186,7 +186,7 @@
                             <label>阈值方法<select name="threshold_mode"><option value="otsu">Otsu自动</option><option value="fixed">固定阈值</option><option value="adaptive">自适应</option></select></label>
                             <label>中线检测方法<select name="detector_mode"><option value="image">图像逐行检测</option><option value="ground_band">地面暗带匹配（直线）</option></select></label>
                             <label>暗带实测宽度（mm，0 为自动）<input name="tape_width_mm" type="number" min="0" max="120" step="1" value="0" required></label>
-                            <p>暗带匹配使用左相机地面标定。青色多边形内需同时看见胶带和两侧地面。阈值与图像宽度参数用于逐行检测。</p>
+                            <p>暗带匹配使用左相机地面标定。青色是实测标定区，橙色是独立模式的扩展搜索区。联合模式仅使用青色范围。阈值与图像宽度参数用于逐行检测。</p>
                             <label>最大胶带宽度（画面比例）<input name="max_width" type="number" min=".03" max=".35" step=".01" value=".32" required></label>
                             <label>最低局部对比度（灰度级）<input name="min_contrast" type="number" min="6" max="30" step="1" value="12" required></label>
                             <label>固定阈值<input name="threshold" type="number" min="0" max="255" step="1" value="80" required></label>
